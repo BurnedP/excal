@@ -1,4 +1,4 @@
-# 0.18.1 build, dist/excal-spike, athens RTX 3070 / Vulkan, file: large-663 (private, 663 elements)
+# 0.18.1 build, athens RTX 3070 / Vulkan. First part: real GNOME session, private file large-663 (663 elements, numbers only).
 ## startup x3
 {
   "mode": "startup",
@@ -50,3 +50,48 @@ oxreact-startup adapter 1025.977 ms
 oxreact-gpu: selected Vulkan adapter "NVIDIA GeForce RTX 3070" (DiscreteGpu) [NVIDIA (615.78.08)]
 oxreact-startup first-resource-drain-and-latch 1596.269 ms
 console.log: EXCAL ready {"ms":2481,"sinceOrigin":2816,"elements":0}
+
+# Re-measured after the power loss with the public fixture, same method as 0.18.0-0d9da45-measurements.txt
+# (nested headless mutter 1280x800@60, onChangeMs = spawn -> first onChange with the scene). Binary: 106.9 MiB.
+## startup x3, synthetic-663
+{
+  "mode": "startup",
+  "results": [
+    {
+      "run": 1,
+      "onChangeMs": 332,
+      "readyMs": 1274,
+      "pageOnChangeMs": 167,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 325.2,
+      "hwmMiB": 324.4
+    },
+    {
+      "run": 2,
+      "onChangeMs": 328,
+      "readyMs": 451,
+      "pageOnChangeMs": 199,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 296,
+      "hwmMiB": 285
+    },
+    {
+      "run": 3,
+      "onChangeMs": 334,
+      "readyMs": 457,
+      "pageOnChangeMs": 204,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 292.1,
+      "hwmMiB": 281.1
+    }
+  ],
+  "medianOnChangeMs": 332,
+  "medianRssMiB": 296
+}
+## 3 windows in one process, x3, synthetic-663
+{"mode":"multi","windows":3,"oneWindow":{"pids":2,"rssMiB":282.2,"hwmMiB":271.8},"allWindows":{"pids":2,"rssMiB":443.6,"hwmMiB":431.7}}
+{"mode":"multi","windows":3,"oneWindow":{"pids":2,"rssMiB":286.1,"hwmMiB":273.2},"allWindows":{"pids":2,"rssMiB":431.7,"hwmMiB":418}}
+{"mode":"multi","windows":3,"oneWindow":{"pids":2,"rssMiB":289.3,"hwmMiB":275.8},"allWindows":{"pids":2,"rssMiB":438.2,"hwmMiB":428.6}}
