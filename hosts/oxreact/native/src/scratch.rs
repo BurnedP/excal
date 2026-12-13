@@ -1,12 +1,15 @@
 //! Scratch files for untitled drawings:
-//! `$XDG_DATA_HOME/excal/scratch/untitled-YYYYMMDD-HHMMSS.excalidraw`.
+//! `$XDG_DATA_HOME/excal/scratch/untitled-YYYYMMDD-HHMMSS-<pid>-<4 random hex>.excalidraw`.
 //! The directory is created, the file is not.
 
+use std::collections::hash_map::RandomState;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
+use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Instant;
 
 use excal_core::CoreError;
 
@@ -26,24 +29,50 @@ pub fn scratch_dir(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> PathB
     std::env::temp_dir().join("excal").join("scratch")
 }
 
-/// The first unused `untitled-<timestamp>[-N].excalidraw` in `dir`. A path
-/// is used when it exists on disk or this process already handed it out
+fn random_u16() -> u16 {
+    #[cfg(unix)]
+    if let Ok(mut file) = fs::File::open("/dev/urandom") {
+        let mut buf = [0u8; 2];
+        if std::io::Read::read_exact(&mut file, &mut buf).is_ok() {
+            return u16::from_be_bytes(buf);
+        }
+    }
+    RandomState::new().hash_one(Instant::now()) as u16
+}
+
+/// The first unused `untitled-<timestamp>-<pid>-<4 random hex>.excalidraw` in `dir`.
+/// A path is used when it exists on disk or this process already handed it out
 /// (two windows asking in the same second).
-pub fn next_path(dir: &Path, timestamp: &str, allocated: &mut HashSet<PathBuf>) -> PathBuf {
-    let mut suffix: u32 = 1;
-    loop {
-        let name = if suffix == 1 {
-            format!("untitled-{timestamp}.excalidraw")
+pub fn next_path(
+    dir: &Path,
+    timestamp: &str,
+    pid: u32,
+    allocated: &mut HashSet<PathBuf>,
+) -> PathBuf {
+    next_path_with(dir, timestamp, pid, allocated, random_u16)
+}
+
+pub fn next_path_with(
+    dir: &Path,
+    timestamp: &str,
+    pid: u32,
+    allocated: &mut HashSet<PathBuf>,
+    mut next_rand: impl FnMut() -> u16,
+) -> PathBuf {
+    for attempt in 0u32.. {
+        let suffix = if attempt < 64 {
+            next_rand()
         } else {
-            format!("untitled-{timestamp}-{suffix}.excalidraw")
+            next_rand().wrapping_add((attempt - 63) as u16)
         };
+        let name = format!("untitled-{timestamp}-{pid}-{suffix:04x}.excalidraw");
         let candidate = dir.join(name);
         if !candidate.exists() && !allocated.contains(&candidate) {
             allocated.insert(candidate.clone());
             return candidate;
         }
-        suffix += 1;
     }
+    unreachable!("scratch path allocation always terminates on an unused candidate")
 }
 
 /// Paths handed out by this process, shared by every window.
@@ -54,23 +83,39 @@ pub struct Scratch {
 
 impl Scratch {
     /// Create `dir` if needed and return a fresh path in it.
-    pub fn allocate(&self, dir: &Path, timestamp: &str) -> Result<PathBuf, CoreError> {
+    pub fn allocate(&self, dir: &Path, timestamp: &str, pid: u32) -> Result<PathBuf, CoreError> {
+        self.allocate_with(dir, timestamp, pid, random_u16)
+    }
+
+    pub fn allocate_with(
+        &self,
+        dir: &Path,
+        timestamp: &str,
+        pid: u32,
+        next_rand: impl FnMut() -> u16,
+    ) -> Result<PathBuf, CoreError> {
         fs::create_dir_all(dir)?;
         let mut allocated = self
             .allocated
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        Ok(next_path(dir, timestamp, &mut allocated))
+        Ok(next_path_with(
+            dir,
+            timestamp,
+            pid,
+            &mut allocated,
+            next_rand,
+        ))
     }
 
-    /// `allocate` in the real data dir with the local time.
+    /// `allocate` in the real data dir with the local time and current pid.
     pub fn allocate_now(&self) -> Result<PathBuf, CoreError> {
         let dir = scratch_dir(
             std::env::var_os("XDG_DATA_HOME").as_deref(),
             std::env::var_os("HOME").as_deref(),
         );
         let timestamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-        self.allocate(&dir, &timestamp)
+        self.allocate(&dir, &timestamp, std::process::id())
     }
 }
 
@@ -90,8 +135,14 @@ mod tests {
     #[test]
     fn scratch_dir_ignores_relative_or_empty_xdg_and_uses_home() {
         let expected = PathBuf::from("/home/u/.local/share/excal/scratch");
-        assert_eq!(scratch_dir(Some(OsStr::new("rel")), Some(OsStr::new("/home/u"))), expected);
-        assert_eq!(scratch_dir(Some(OsStr::new("")), Some(OsStr::new("/home/u"))), expected);
+        assert_eq!(
+            scratch_dir(Some(OsStr::new("rel")), Some(OsStr::new("/home/u"))),
+            expected
+        );
+        assert_eq!(
+            scratch_dir(Some(OsStr::new("")), Some(OsStr::new("/home/u"))),
+            expected
+        );
         assert_eq!(scratch_dir(None, Some(OsStr::new("/home/u"))), expected);
     }
 
@@ -100,23 +151,70 @@ mod tests {
         let root = tempdir().expect("tempdir");
         let dir = root.path().join("excal/scratch");
         let path = Scratch::default()
-            .allocate(&dir, "20261213-160000")
+            .allocate(&dir, "20261213-160000", 777)
             .expect("allocate");
         assert!(dir.is_dir());
         assert!(!path.exists());
-        assert_eq!(path, dir.join("untitled-20261213-160000.excalidraw"));
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("utf-8 name");
+        let suffix = name
+            .strip_prefix("untitled-20261213-160000-777-")
+            .and_then(|s| s.strip_suffix(".excalidraw"))
+            .expect("expected untitled-<ts>-<pid>-<4hex>.excalidraw");
+        assert_eq!(suffix.len(), 4);
+        assert!(suffix.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
     }
 
     #[test]
-    fn allocate_adds_a_suffix_on_disk_and_in_process_collisions() {
+    fn allocate_retries_on_disk_and_in_process_collisions() {
         let root = tempdir().expect("tempdir");
         let dir = root.path();
-        fs::write(dir.join("untitled-20261213-160000.excalidraw"), "{}").expect("write");
+        fs::write(
+            dir.join("untitled-20261213-160000-4242-00ab.excalidraw"),
+            "{}",
+        )
+        .expect("write");
         let scratch = Scratch::default();
-        let first = scratch.allocate(dir, "20261213-160000").expect("first");
-        let second = scratch.allocate(dir, "20261213-160000").expect("second");
-        assert_eq!(first, dir.join("untitled-20261213-160000-2.excalidraw"));
-        assert_eq!(second, dir.join("untitled-20261213-160000-3.excalidraw"));
+        let mut seq = [0x00ab_u16, 0x1234, 0x1234, 0xbeef].into_iter();
+        let first = scratch
+            .allocate_with(dir, "20261213-160000", 4242, || seq.next().expect("rand"))
+            .expect("first");
+        let second = scratch
+            .allocate_with(dir, "20261213-160000", 4242, || seq.next().expect("rand"))
+            .expect("second");
+        assert_eq!(
+            first,
+            dir.join("untitled-20261213-160000-4242-1234.excalidraw")
+        );
+        assert_eq!(
+            second,
+            dir.join("untitled-20261213-160000-4242-beef.excalidraw")
+        );
+    }
+
+    #[test]
+    fn allocate_is_unique_across_two_simulated_pids() {
+        let root = tempdir().expect("tempdir");
+        let dir = root.path();
+        let scratch_a = Scratch::default();
+        let scratch_b = Scratch::default();
+        let path_a = scratch_a
+            .allocate_with(dir, "20261213-160000", 1001, || 0x0a1b)
+            .expect("pid a");
+        let path_b = scratch_b
+            .allocate_with(dir, "20261213-160000", 1002, || 0x0a1b)
+            .expect("pid b");
+        assert_ne!(path_a, path_b);
+        assert_eq!(
+            path_a,
+            dir.join("untitled-20261213-160000-1001-0a1b.excalidraw")
+        );
+        assert_eq!(
+            path_b,
+            dir.join("untitled-20261213-160000-1002-0a1b.excalidraw")
+        );
     }
 
     #[test]
@@ -125,7 +223,7 @@ mod tests {
         let blocker = root.path().join("file");
         fs::write(&blocker, "x").expect("write");
         let error = Scratch::default()
-            .allocate(&blocker.join("scratch"), "20261213-160000")
+            .allocate(&blocker.join("scratch"), "20261213-160000", 4242)
             .expect_err("a file blocks the dir");
         assert!(matches!(error, CoreError::Io(_)));
     }

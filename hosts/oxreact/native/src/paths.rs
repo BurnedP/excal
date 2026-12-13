@@ -126,7 +126,10 @@ mod tests {
             window_url(Some(Path::new("/home/u/my file#1.excalidraw"))),
             "/?path=/home/u/my%20file%231.excalidraw"
         );
-        assert_eq!(window_url(Some(Path::new("/tmp/ñ.excalidraw"))), "/?path=/tmp/%C3%B1.excalidraw");
+        assert_eq!(
+            window_url(Some(Path::new("/tmp/ñ.excalidraw"))),
+            "/?path=/tmp/%C3%B1.excalidraw"
+        );
         assert_eq!(window_url(None), "/?w=1");
     }
 }

@@ -3,11 +3,13 @@
 //! handshake with the page.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use oxreact_native::{Activation, App, CloseRequest, OpenTarget, WindowOptions};
 use serde::Serialize;
 
+use crate::close::{CloseRequestAction, CloseTracker};
 use crate::paths::{absolute, doc_key, doc_label, window_url};
 use crate::registry::{Registry, WindowKey};
 
@@ -15,8 +17,8 @@ pub type Windows = Registry<App>;
 
 /// Event the page hears when the user asks to close its window.
 pub const CLOSE_REQUESTED: &str = "excal:close-requested";
-/// How long a window waits for the page to flush before it closes anyway.
-pub const CLOSE_GRACE: Duration = Duration::from_secs(3);
+/// How long a window waits for the page to answer before it closes anyway.
+pub const CLOSE_GRACE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,7 +30,10 @@ pub struct OpenedWindow {
 
 pub fn key_of(app: &App) -> WindowKey {
     let window = app.window();
-    WindowKey { id: window.id(), label: window.label() }
+    WindowKey {
+        id: window.id(),
+        label: window.label(),
+    }
 }
 
 /// A window is live while Oxreact still maps its label to the same id.
@@ -46,7 +51,10 @@ pub fn touch(app: &App, windows: &Windows) {
 fn focus(app: &App, label: &str) -> Option<OpenedWindow> {
     let window = app.window_by_label(label)?;
     window.focus();
-    Some(OpenedWindow { label: label.to_owned(), focused: true })
+    Some(OpenedWindow {
+        label: label.to_owned(),
+        focused: true,
+    })
 }
 
 /// Focus the window that holds `path`, or open a new window for it (or an
@@ -68,7 +76,12 @@ pub async fn open_or_focus(
         // Another launch of this file is creating its window right now.
         match windows.begin_opening(key) {
             Some(guard) => _opening = Some(guard),
-            None => return Ok(OpenedWindow { label: String::new(), focused: true }),
+            None => {
+                return Ok(OpenedWindow {
+                    label: String::new(),
+                    focused: true,
+                })
+            }
         }
     }
     let label = match &key {
@@ -84,11 +97,17 @@ pub async fn open_or_focus(
         ..Default::default()
     };
     let window = opener.create_window(options).await?;
-    let new_key = WindowKey { id: window.id(), label: window.label() };
+    let new_key = WindowKey {
+        id: window.id(),
+        label: window.label(),
+    };
     if let Some(key) = key {
         windows.claim(&new_key, key);
     }
-    Ok(OpenedWindow { label: new_key.label, focused: false })
+    Ok(OpenedWindow {
+        label: new_key.label,
+        focused: false,
+    })
 }
 
 /// File operands of a launch, absolute, in order.
@@ -111,7 +130,9 @@ pub fn on_second_launch(app: &App, launch: &Activation) {
     let files = file_targets(launch);
     let app = app.clone();
     oxreact_native::runtime().spawn(async move {
-        let Some(windows) = app.state::<Windows>() else { return };
+        let Some(windows) = app.state::<Windows>() else {
+            return;
+        };
         let paths: Vec<Option<PathBuf>> = if files.is_empty() {
             vec![None]
         } else {
@@ -130,7 +151,9 @@ pub fn on_second_launch(app: &App, launch: &Activation) {
 pub fn on_setup(app: &App) {
     let app = app.clone();
     oxreact_native::runtime().spawn(async move {
-        let Some(windows) = app.state::<Windows>() else { return };
+        let Some(windows) = app.state::<Windows>() else {
+            return;
+        };
         windows.touch(&key_of(&app), app.clone());
         let launch = match app.activation().initial().await {
             Ok(Some(launch)) => launch,
@@ -150,19 +173,81 @@ pub fn on_setup(app: &App) {
 }
 
 /// The user closed a window. Keep it open, ask its page to flush, and close
-/// it after `CLOSE_GRACE` whatever the page does. The page usually answers
-/// sooner with `close_ready`. Only this window is touched.
+/// it after `CLOSE_GRACE` if the page does not answer (`close_ready` or
+/// `close_veto`). Only this window is touched.
 pub fn on_close_requested(app: &App) -> CloseRequest {
+    let Some(closes) = app.state::<CloseTracker>() else {
+        close_now(app);
+        return CloseRequest::Prevent;
+    };
     let window = app.window();
-    if let Err(error) = window.emit(CLOSE_REQUESTED, ()) {
-        eprintln!("excal: close-requested emit failed: {error}");
+    let id = window.id();
+    let (action, cancel_rx) = closes.on_close_requested(id);
+
+    match action {
+        CloseRequestAction::AllowClose => CloseRequest::Allow,
+        CloseRequestAction::IgnoreDuplicate => CloseRequest::Prevent,
+        CloseRequestAction::PromptJs { generation } => {
+            if let Err(error) = window.emit(CLOSE_REQUESTED, ()) {
+                eprintln!("excal: close-requested emit failed: {error}");
+                if closes.on_force(id) {
+                    close_now(app);
+                }
+                return CloseRequest::Prevent;
+            }
+            if let Some(rx) = cancel_rx {
+                spawn_close_timer(app.clone(), closes.inner(), id, generation, rx);
+            }
+            CloseRequest::Prevent
+        }
     }
-    let app = app.clone();
+}
+
+fn spawn_close_timer(
+    app: App,
+    closes: std::sync::Arc<CloseTracker>,
+    id: oxreact_native::AppWindowId,
+    generation: u64,
+    cancel_rx: mpsc::Receiver<()>,
+) {
     std::thread::spawn(move || {
-        std::thread::sleep(CLOSE_GRACE);
-        close_now(&app);
+        if matches!(
+            cancel_rx.recv_timeout(CLOSE_GRACE),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ) && closes.on_timeout(id, generation)
+        {
+            close_now(&app);
+        }
     });
-    CloseRequest::Prevent
+}
+
+/// Page confirmed it is ready to close after a close request.
+pub fn on_close_ready(app: &App) {
+    let Some(closes) = app.state::<CloseTracker>() else {
+        close_now(app);
+        return;
+    };
+    if closes.on_ready(app.window().id()) {
+        close_now(app);
+    }
+}
+
+/// Page vetoed the pending close request: cancel the timer and stay open.
+pub fn on_close_veto(app: &App) {
+    if let Some(closes) = app.state::<CloseTracker>() {
+        closes.on_veto(app.window().id());
+    }
+}
+
+/// Page asked to close immediately without prompting (e.g. "Discard and close").
+pub fn on_close_force(app: &App) {
+    let Some(closes) = app.state::<CloseTracker>() else {
+        close_now(app);
+        return;
+    };
+    if closes.on_force(app.window().id()) {
+        close_now(app);
+    }
 }
 
 /// Drop this window's watcher and close it, bypassing the close hook.
