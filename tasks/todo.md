@@ -11,7 +11,7 @@ Team: Apollo orchestrates and merges. Neon (Gemini 4 Neon High via agy) takes ro
 
 ## Wave 2
 - [x] D. `hosts/tauri`: Tauri 2 shell on excal-core. **Neon**
-- [ ] E. `hosts/oxreact`: Oxreact shell on excal-core. **Opus**
+- [x] E. `hosts/oxreact`: Oxreact shell on excal-core. **Opus**
 - [x] F. `bench/gen-fixture` synthetic large diagram + bench scripts. **Neon**
 
 ## Wave 3
