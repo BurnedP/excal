@@ -1,0 +1,200 @@
+# hosts/oxreact measurements, 2026-12-13, athens RTX 3070 / Vulkan, headless nested mutter 1280x800@60
+# (GNOME session locked). Fixture bench/fixtures/synthetic-663.excalidraw (public), copied to a temp dir.
+# excal-bench = app/ + bench shim (markers only). excal-spikeweb = the spike's own frontend packed on the same runtime: same-day control.
+## startup.json
+{
+  "mode": "startup",
+  "results": [
+    {
+      "run": 1,
+      "onChangeMs": 618,
+      "pageMs": 284,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 418.1
+    },
+    {
+      "run": 2,
+      "onChangeMs": 407,
+      "pageMs": 275,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 417.3
+    },
+    {
+      "run": 3,
+      "onChangeMs": 407,
+      "pageMs": 284,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 415.5
+    }
+  ],
+  "medianOnChangeMs": 407,
+  "medianRssMiB": 417.3
+}
+## startup-light.json
+{
+  "mode": "startup",
+  "results": [
+    {
+      "run": 1,
+      "onChangeMs": 613,
+      "pageMs": 279,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 416.3
+    },
+    {
+      "run": 2,
+      "onChangeMs": 388,
+      "pageMs": 262,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 426.9
+    },
+    {
+      "run": 3,
+      "onChangeMs": 405,
+      "pageMs": 280,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 418
+    }
+  ],
+  "medianOnChangeMs": 405,
+  "medianRssMiB": 418
+}
+## startup-spikeweb.json
+{
+  "mode": "startup",
+  "results": [
+    {
+      "run": 1,
+      "onChangeMs": 648,
+      "pageMs": 314,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 503.4
+    },
+    {
+      "run": 2,
+      "onChangeMs": 413,
+      "pageMs": 283,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 437.6
+    },
+    {
+      "run": 3,
+      "onChangeMs": 422,
+      "pageMs": 296,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 435
+    }
+  ],
+  "medianOnChangeMs": 422,
+  "medianRssMiB": 437.6
+}
+## multi-excal-bench.json
+{
+  "mode": "multi",
+  "results": [
+    {
+      "run": 1,
+      "one": {
+        "pids": 2,
+        "rssMiB": 411
+      },
+      "three": {
+        "pids": 2,
+        "rssMiB": 540.9
+      }
+    },
+    {
+      "run": 2,
+      "one": {
+        "pids": 2,
+        "rssMiB": 422.8
+      },
+      "three": {
+        "pids": 2,
+        "rssMiB": 547.8
+      }
+    },
+    {
+      "run": 3,
+      "one": {
+        "pids": 2,
+        "rssMiB": 409.2
+      },
+      "three": {
+        "pids": 2,
+        "rssMiB": 535
+      }
+    }
+  ],
+  "medianOneMiB": 411,
+  "medianThreeMiB": 540.9
+}
+## multi-excal-spikeweb.json
+{
+  "mode": "multi",
+  "results": [
+    {
+      "run": 1,
+      "one": {
+        "pids": 2,
+        "rssMiB": 439.2
+      },
+      "three": {
+        "pids": 2,
+        "rssMiB": 590
+      }
+    },
+    {
+      "run": 2,
+      "one": {
+        "pids": 2,
+        "rssMiB": 436
+      },
+      "three": {
+        "pids": 2,
+        "rssMiB": 589.1
+      }
+    },
+    {
+      "run": 3,
+      "one": {
+        "pids": 2,
+        "rssMiB": 435.8
+      },
+      "three": {
+        "pids": 2,
+        "rssMiB": 580.1
+      }
+    }
+  ],
+  "medianOneMiB": 436,
+  "medianThreeMiB": 589.1
+}
+## launch.json (second launches against a running primary)
+{
+  "mode": "launch",
+  "secondLaunch": {
+    "code": 0,
+    "ms": 16,
+    "openedWindow": true
+  },
+  "sameFileAgain": {
+    "code": 0,
+    "ms": 7
+  },
+  "relativePathOfOpenFile": {
+    "code": 0,
+    "ms": 10
+  },
+  "windowsLoaded": 2,
+  "ok": true
+}

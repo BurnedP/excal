@@ -1,0 +1,5 @@
+console.log: EXCAL onchange-scene {"ms":290,"elements":663}
+console.log: EXCAL onchange-scene {"ms":221,"elements":50}
+console.log: EXCAL onchange-scene {"ms":501,"elements":1}
+console.log: EXCAL onchange-scene {"ms":214,"elements":5}
+console.log: EXCAL onchange-scene {"ms":223,"elements":5}
