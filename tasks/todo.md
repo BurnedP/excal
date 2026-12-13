@@ -19,3 +19,6 @@ Team: Apollo orchestrates and merges. Neon (Gemini 4 Neon High via agy) takes ro
 - [x] H. `desktop/`: .desktop, MIME, install. **Neon**
 - [ ] I. Review of the whole repo. **Opus**
 - [ ] J. End-to-end check by Apollo: Nautilus double-click, Claude rewrites file, window reloads.
+
+## Later (UX)
+- [ ] Close on a moved/deleted file saves edits to scratch and closes silently. Tell the user where they went (notification or a "recovered drawings" entry on next launch).
