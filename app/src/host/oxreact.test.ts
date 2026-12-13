@@ -163,13 +163,13 @@ describe("createOxreactHost", () => {
 });
 
 describe("createOxreactHost watch", () => {
-  it("delivers only events of its own watch id and stops on unsubscribe", async () => {
+  it("delivers only events of its own watch id, passes knownHash, and stops on unsubscribe", async () => {
     const { native, invoke, emit, listenerCount } = makeNative();
     invoke.mockResolvedValue("w7");
     const host = createOxreactHost(native, "");
     const seen: FileDoc[] = [];
-    const stop = await host.watch(DOC.path, (doc) => seen.push(doc));
-    expect(invoke).toHaveBeenCalledWith("excal", "watch", { path: DOC.path });
+    const stop = await host.watch(DOC.path, DOC.hash, (doc) => seen.push(doc));
+    expect(invoke).toHaveBeenCalledWith("excal", "watch", { path: DOC.path, knownHash: DOC.hash });
 
     emit(FILE_CHANGED_EVENT, { watchId: "w8", doc: { ...DOC, hash: "other" } });
     emit(FILE_CHANGED_EVENT, { watchId: "w7", doc: DOC });
@@ -193,7 +193,7 @@ describe("createOxreactHost watch", () => {
       return "w1";
     });
     const seen: FileDoc[] = [];
-    await createOxreactHost(native, "").watch(DOC.path, (doc) => seen.push(doc));
+    await createOxreactHost(native, "").watch(DOC.path, null, (doc) => seen.push(doc));
     expect(seen).toEqual([DOC]);
   });
 
@@ -208,8 +208,8 @@ describe("createOxreactHost watch", () => {
       return id;
     });
     const host = createOxreactHost(native, "");
-    const first = host.watch(DOC.path, () => undefined);
-    const second = host.watch(DOC.path, () => undefined);
+    const first = host.watch(DOC.path, "h1", () => undefined);
+    const second = host.watch(DOC.path, "h2", () => undefined);
     await vi.waitFor(() => expect(gates).toHaveLength(1));
     gates[0]();
     (await first)();
@@ -218,8 +218,8 @@ describe("createOxreactHost watch", () => {
     await second;
     await vi.waitFor(() =>
       expect(commandsCalled(invoke)).toEqual([
-        ["watch", { path: DOC.path }],
-        ["watch", { path: DOC.path }],
+        ["watch", { path: DOC.path, knownHash: "h1" }],
+        ["watch", { path: DOC.path, knownHash: "h2" }],
         ["unwatch", { watchId: "w1" }],
       ]),
     );
@@ -228,7 +228,7 @@ describe("createOxreactHost watch", () => {
   it("rejects with HostError and drops its listener when watch fails", async () => {
     const { native, invoke, listenerCount } = makeNative();
     invoke.mockRejectedValue({ kind: "NotFound", message: "gone" });
-    await expect(createOxreactHost(native, "").watch("/gone", () => undefined)).rejects.toMatchObject({
+    await expect(createOxreactHost(native, "").watch("/gone", null, () => undefined)).rejects.toMatchObject({
       kind: "NotFound",
     });
     expect(listenerCount(FILE_CHANGED_EVENT)).toBe(0);
@@ -240,13 +240,14 @@ describe("createOxreactHost close", () => {
     vi.useRealTimers();
   });
 
-  it("waits for the handlers, then reports close_ready once", async () => {
+  it("waits for handlers returning true, then reports close_ready once", async () => {
     const { native, invoke, emit } = makeNative();
     const host = createOxreactHost(native, "");
     const order: string[] = [];
     host.onCloseRequested(async () => {
       await Promise.resolve();
       order.push("flushed");
+      return true;
     });
     invoke.mockImplementation(async (_m, command) => {
       order.push(command);
@@ -256,24 +257,41 @@ describe("createOxreactHost close", () => {
     await vi.waitFor(() => expect(order).toEqual(["flushed", "close_ready"]));
   });
 
-  it("closes even when a handler throws, and skips unsubscribed handlers", async () => {
+  it("invokes close_veto when a handler returns false and allows retry on next close", async () => {
     const { native, invoke, emit } = makeNative();
     const host = createOxreactHost(native, "");
-    const removed = vi.fn(async () => undefined);
+    let allow = false;
+    host.onCloseRequested(async () => allow);
+
+    emit(CLOSE_REQUESTED_EVENT, null);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("excal", "close_veto", undefined));
+    expect(invoke).not.toHaveBeenCalledWith("excal", "close_ready", undefined);
+
+    allow = true;
+    emit(CLOSE_REQUESTED_EVENT, null);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("excal", "close_ready", undefined));
+  });
+
+  it("invokes close_veto when a handler throws, and skips unsubscribed handlers", async () => {
+    const { native, invoke, emit } = makeNative();
+    const host = createOxreactHost(native, "");
+    const removed = vi.fn(async () => true);
     host.onCloseRequested(async () => {
       throw new Error("save failed");
     });
     host.onCloseRequested(removed)();
     emit(CLOSE_REQUESTED_EVENT, null);
-    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("excal", "close_ready", undefined));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("excal", "close_veto", undefined));
+    expect(invoke).not.toHaveBeenCalledWith("excal", "close_ready", undefined);
     expect(removed).not.toHaveBeenCalled();
   });
 
-  it("gives a hung handler at most the grace period", async () => {
+  it("gives a hung handler at most the 10 s grace period before close_ready", async () => {
+    expect(CLOSE_GRACE_MS).toBe(10_000);
     vi.useFakeTimers();
     const { native, invoke, emit } = makeNative();
     const host = createOxreactHost(native, "");
-    host.onCloseRequested(() => new Promise<void>(() => undefined));
+    host.onCloseRequested(() => new Promise<boolean>(() => undefined));
     emit(CLOSE_REQUESTED_EVENT, null);
     await vi.advanceTimersByTimeAsync(CLOSE_GRACE_MS - 1);
     expect(invoke).not.toHaveBeenCalled();
@@ -288,5 +306,17 @@ describe("createOxreactHost close", () => {
     createOxreactHost(native, "");
     emit(CLOSE_REQUESTED_EVENT, null);
     await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  });
+
+  it("calls close_force on closeWindow and falls back to window.close on error", async () => {
+    const { native, invoke, close } = makeNative();
+    const host = createOxreactHost(native, "");
+    await host.closeWindow();
+    expect(invoke).toHaveBeenCalledWith("excal", "close_force", undefined);
+    expect(close).not.toHaveBeenCalled();
+
+    invoke.mockRejectedValueOnce("no module");
+    await host.closeWindow();
+    expect(close).toHaveBeenCalledTimes(1);
   });
 });

@@ -9,7 +9,8 @@ export const OXREACT_NATIVE_KEY = Symbol.for("oxreact.native");
 export const EXCAL_MODULE = "excal";
 export const FILE_CHANGED_EVENT = "excal:file-changed";
 export const CLOSE_REQUESTED_EVENT = "excal:close-requested";
-export const CLOSE_GRACE_MS = 3000;
+export const CLOSE_GRACE_MS = 10_000;
+const CLOSE_TIMEOUT = Symbol("close-timeout");
 
 export interface OxreactActivation {
   readonly source: "initial" | "secondLaunch" | "desktop";
@@ -86,13 +87,22 @@ function firstFileTarget(launch: OxreactActivation | undefined): string | null {
   return target && target.kind === "file" ? target.path : null;
 }
 
-function withTimeout(work: Promise<unknown>, ms: number): Promise<unknown> {
+function withTimeout<T>(
+  work: Promise<T>,
+  ms: number,
+): Promise<T | typeof CLOSE_TIMEOUT> {
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    void work.finally(() => {
-      clearTimeout(timer);
-      resolve(undefined);
-    });
+    const timer = setTimeout(() => resolve(CLOSE_TIMEOUT), ms);
+    void work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(CLOSE_TIMEOUT);
+      },
+    );
   });
 }
 
@@ -104,7 +114,7 @@ export function createOxreactHost(
   if (!native) {
     throw toHostError("Oxreact native API (Symbol.for(\"oxreact.native\")) is not available");
   }
-  const closeHandlers = new Set<() => Promise<void>>();
+  const closeHandlers = new Set<() => Promise<boolean>>();
   let closeInFlight = false;
   // watch/unwatch reach Rust in call order, so the newest watch always wins.
   let watchQueue: Promise<unknown> = Promise.resolve();
@@ -123,17 +133,35 @@ export function createOxreactHost(
     return run;
   }
 
-  function closeWindow(): void {
+  function sendCloseReady(): void {
     void call("close_ready").catch(() => native!.window.close().catch(() => undefined));
+  }
+
+  function sendCloseVeto(): void {
+    void call("close_veto").catch(() => undefined);
   }
 
   native.listen(CLOSE_REQUESTED_EVENT, () => {
     if (closeInFlight) return;
     closeInFlight = true;
     const flushes = Array.from(closeHandlers, (handler) => Promise.resolve().then(handler));
-    // One task later, so React commits what the flush changed before the
-    // document goes; closing mid-commit logs "Uncaught null" on Oxreact 0.6.1.
-    void withTimeout(Promise.allSettled(flushes), CLOSE_GRACE_MS).then(() => setTimeout(closeWindow, 0));
+    void withTimeout(Promise.allSettled(flushes), CLOSE_GRACE_MS).then((outcome) => {
+      if (outcome === CLOSE_TIMEOUT) {
+        setTimeout(sendCloseReady, 0);
+        return;
+      }
+      const ok = outcome.every(
+        (result) => result.status === "fulfilled" && result.value === true,
+      );
+      if (ok) {
+        // One task later, so React commits what the flush changed before the
+        // document goes; closing mid-commit logs "Uncaught null" on Oxreact 0.6.1.
+        setTimeout(sendCloseReady, 0);
+      } else {
+        closeInFlight = false;
+        sendCloseVeto();
+      }
+    });
   });
 
   return {
@@ -158,7 +186,11 @@ export function createOxreactHost(
       return call<FileDoc>("save", { path, contents, expectedHash });
     },
 
-    async watch(path: string, onChange: (doc: FileDoc) => void): Promise<() => void> {
+    async watch(
+      path: string,
+      knownHash: string | null,
+      onChange: (doc: FileDoc) => void,
+    ): Promise<() => void> {
       let watchId: string | null = null;
       const early: FileChanged[] = [];
       const deliver = (event: FileChanged) => {
@@ -170,7 +202,7 @@ export function createOxreactHost(
         else deliver(payload);
       });
       try {
-        watchId = await inWatchOrder(() => call<string>("watch", { path }));
+        watchId = await inWatchOrder(() => call<string>("watch", { path, knownHash }));
       } catch (err) {
         stopListening();
         throw err;
@@ -207,11 +239,19 @@ export function createOxreactHost(
       return call<string>("scratch_path");
     },
 
-    onCloseRequested(handler: () => Promise<void>): () => void {
+    onCloseRequested(handler: () => Promise<boolean>): () => void {
       closeHandlers.add(handler);
       return () => {
         closeHandlers.delete(handler);
       };
+    },
+
+    async closeWindow(): Promise<void> {
+      try {
+        await call("close_force");
+      } catch {
+        await native.window.close().catch(() => undefined);
+      }
     },
   };
 }

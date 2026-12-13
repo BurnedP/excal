@@ -145,16 +145,22 @@ describe("createTauriHost", () => {
 
     await host.openWindow("/tmp/other.excalidraw");
     expect(invoke).toHaveBeenCalledWith("open_window", { path: "/tmp/other.excalidraw" });
+
+    await host.closeWindow();
+    expect(invoke).toHaveBeenCalledWith("close_force");
   });
 
-  it("delivers excal://changed events and calls unwatch on unsubscribe", async () => {
+  it("delivers excal://changed events, passes knownHash, and calls unwatch on unsubscribe", async () => {
     const { tauri, invoke, emit } = makeMockTauri();
     invoke.mockResolvedValue(undefined);
     const host = createTauriHost(tauri);
 
     const received: FileDoc[] = [];
-    const unwatch = await host.watch(SAMPLE_DOC.path, (doc) => received.push(doc));
-    expect(invoke).toHaveBeenCalledWith("watch", { path: SAMPLE_DOC.path });
+    const unwatch = await host.watch(SAMPLE_DOC.path, SAMPLE_DOC.hash, (doc) => received.push(doc));
+    expect(invoke).toHaveBeenCalledWith("watch", {
+      path: SAMPLE_DOC.path,
+      knownHash: SAMPLE_DOC.hash,
+    });
 
     emit("excal://changed", SAMPLE_DOC);
     expect(received).toEqual([SAMPLE_DOC]);
@@ -166,7 +172,7 @@ describe("createTauriHost", () => {
     expect(received).toHaveLength(1);
   });
 
-  it("awaits onCloseRequested handler and invokes close_ready even when handler throws", async () => {
+  it("invokes close_ready when handler returns true", async () => {
     const { tauri, invoke, emit } = makeMockTauri();
     invoke.mockResolvedValue(undefined);
     const host = createTauriHost(tauri);
@@ -175,7 +181,7 @@ describe("createTauriHost", () => {
     host.onCloseRequested(async () => {
       await Promise.resolve();
       finishedFlush = true;
-      throw new Error("save failed");
+      return true;
     });
 
     emit("excal://close-requested", null);
@@ -183,5 +189,43 @@ describe("createTauriHost", () => {
       expect(invoke).toHaveBeenCalledWith("close_ready");
     });
     expect(finishedFlush).toBe(true);
+    expect(invoke).not.toHaveBeenCalledWith("close_veto");
+  });
+
+  it("invokes close_veto when handler returns false and allows a later close attempt", async () => {
+    const { tauri, invoke, emit } = makeMockTauri();
+    invoke.mockResolvedValue(undefined);
+    const host = createTauriHost(tauri);
+
+    let allow = false;
+    host.onCloseRequested(async () => allow);
+
+    emit("excal://close-requested", null);
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("close_veto");
+    });
+    expect(invoke).not.toHaveBeenCalledWith("close_ready");
+
+    allow = true;
+    emit("excal://close-requested", null);
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("close_ready");
+    });
+  });
+
+  it("invokes close_veto when handler throws", async () => {
+    const { tauri, invoke, emit } = makeMockTauri();
+    invoke.mockResolvedValue(undefined);
+    const host = createTauriHost(tauri);
+
+    host.onCloseRequested(async () => {
+      throw new Error("save failed");
+    });
+
+    emit("excal://close-requested", null);
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("close_veto");
+    });
+    expect(invoke).not.toHaveBeenCalledWith("close_ready");
   });
 });
