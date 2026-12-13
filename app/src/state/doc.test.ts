@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { HostError, type FileDoc } from "../host/types";
 import {
+  assignScratchPath,
   createInitialDocState,
   edited,
   externalChange,
@@ -223,5 +224,22 @@ describe("doc state machine", () => {
 
     const s3 = saveStarted(s1);
     expect(s3.error).toBeNull();
+  });
+
+  it("assigns scratch path only when doc has no path yet", () => {
+    const s0 = edited(createInitialDocState(0), 1);
+    const s1 = assignScratchPath(
+      s0,
+      "/scratch/untitled-20261213-160500.excalidraw",
+    );
+    expect(s1.path).toBe("/scratch/untitled-20261213-160500.excalidraw");
+    expect(s1.lastKnownHash).toBeNull();
+    expect(s1.status).toBe("dirty");
+
+    const s2 = assignScratchPath(
+      s1,
+      "/scratch/untitled-20261213-160501.excalidraw",
+    );
+    expect(s2).toBe(s1);
   });
 });

@@ -42,7 +42,7 @@ export function App() {
         {booted && initialData !== null && (
           <Excalidraw
             initialData={initialData}
-            excalidrawAPI={setApi}
+            onExcalidrawAPI={setApi}
             onChange={handleExcalidrawChange}
           />
         )}

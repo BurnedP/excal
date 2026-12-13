@@ -1,6 +1,7 @@
 import {
-  getSceneVersion,
-  restore,
+  hashElementsVersion,
+  restoreAppState,
+  restoreElements,
   serializeAsJSON,
 } from "@excalidraw/excalidraw";
 import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
@@ -13,6 +14,8 @@ export interface ParsedScene {
   readonly restored: RestoredDataState;
   readonly sceneVersion: number;
 }
+
+export const EMPTY_SCENE_VERSION = hashElementsVersion([]);
 
 export function parseExcalidrawScene(
   contents: string,
@@ -43,23 +46,26 @@ export function parseExcalidrawScene(
     files?: BinaryFiles;
   };
 
-  const restored = restore(
+  const elements = restoreElements(record.elements ?? [], null, {
+    repairBindings: true,
+    refreshDimensions: false,
+  });
+  const appState = restoreAppState(
     {
-      elements: record.elements ?? [],
-      appState: {
-        ...(record.appState ?? {}),
-        theme,
-      },
-      files: record.files ?? {},
+      ...(record.appState ?? {}),
+      theme,
     },
     null,
-    null,
-    { repairBindings: true, refreshDimensions: false },
   );
+  const restored: RestoredDataState = {
+    elements,
+    appState,
+    files: record.files ?? {},
+  };
 
   return {
     restored,
-    sceneVersion: getSceneVersion(restored.elements),
+    sceneVersion: hashElementsVersion(restored.elements),
   };
 }
 
@@ -71,4 +77,4 @@ export function serializeScene(
   return serializeAsJSON(elements, appState, files, "local");
 }
 
-export { getSceneVersion };
+export { hashElementsVersion };

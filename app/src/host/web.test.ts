@@ -22,6 +22,7 @@ const UPDATED_JSON = JSON.stringify({
 
 describe("createWebHost", () => {
   const storage = new Map<string, string>();
+  const listeners = new Map<string, Set<() => void>>();
   const mockWindow = {
     location: {
       search: "?file=demo.excalidraw",
@@ -36,6 +37,17 @@ describe("createWebHost", () => {
     },
     prompt: vi.fn(),
     open: vi.fn(),
+    addEventListener: vi.fn((event: string, fn: () => void) => {
+      let set = listeners.get(event);
+      if (!set) {
+        set = new Set();
+        listeners.set(event, set);
+      }
+      set.add(fn);
+    }),
+    removeEventListener: vi.fn((event: string, fn: () => void) => {
+      listeners.get(event)?.delete(fn);
+    }),
     __excalSimulateExternalChange: undefined as
       | ((contents: string, targetPath?: string) => Promise<void>)
       | undefined,
@@ -44,9 +56,12 @@ describe("createWebHost", () => {
 
   beforeEach(() => {
     storage.clear();
+    listeners.clear();
     mockWindow.location.search = "?file=demo.excalidraw";
     mockWindow.prompt.mockReset();
     mockWindow.open.mockReset();
+    mockWindow.addEventListener.mockClear();
+    mockWindow.removeEventListener.mockClear();
     mockWindow.__excalSimulateExternalChange = undefined;
     mockDocument.title = "";
     vi.stubGlobal("window", mockWindow);
@@ -131,5 +146,41 @@ describe("createWebHost", () => {
       "http://localhost:5173/",
       "_blank",
     );
+  });
+
+  it("returns unique scratch paths without creating files in storage", async () => {
+    const host = createWebHost();
+    const p1 = await host.scratchPath();
+    const p2 = await host.scratchPath();
+
+    expect(p1).toMatch(/^\/scratch\/untitled-\d{8}-\d{6}\.excalidraw$/);
+    expect(p2).toMatch(/^\/scratch\/untitled-\d{8}-\d{6}(-\d+)?\.excalidraw$/);
+    expect(p2).not.toBe(p1);
+    expect(storage.size).toBe(0);
+  });
+
+  it("hooks beforeunload in onCloseRequested and unsubscribes cleanly", () => {
+    const host = createWebHost();
+    const handler = vi.fn(async () => {});
+
+    const unsubscribe = host.onCloseRequested(handler);
+    expect(mockWindow.addEventListener).toHaveBeenCalledWith(
+      "beforeunload",
+      expect.any(Function),
+    );
+
+    const registered = listeners.get("beforeunload");
+    expect(registered?.size).toBe(1);
+    for (const fn of registered ?? []) {
+      fn();
+    }
+    expect(handler).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+    expect(mockWindow.removeEventListener).toHaveBeenCalledWith(
+      "beforeunload",
+      expect.any(Function),
+    );
+    expect(listeners.get("beforeunload")?.size).toBe(0);
   });
 });

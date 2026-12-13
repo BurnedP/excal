@@ -5,71 +5,41 @@ import type {
   AppState,
   BinaryFiles,
   ExcalidrawImperativeAPI,
-  ExcalidrawInitialDataState,
 } from "@excalidraw/excalidraw/types";
-import { getHost, type FileDoc } from "../host";
+import { getHost } from "../host";
 import {
-  getSceneVersion,
+  EMPTY_SCENE_VERSION,
+  hashElementsVersion,
   parseExcalidrawScene,
-  serializeScene,
   type ParsedScene,
 } from "../scene";
 import {
-  createAutosaveScheduler,
-  type AutosaveScheduler,
-} from "../state/autosave";
-import {
   createInitialDocState,
   edited,
-  externalChange,
   isDocDirty,
   keepMine,
-  loaded,
   loadFromDisk,
-  saveFailed,
-  saveStarted,
-  saveSucceeded,
   syncSceneVersion,
   type DocState,
 } from "../state/doc";
 import { windowTitle } from "../state/title";
 import { loadSavedTheme, saveTheme, type ThemeMode } from "../theme";
-
-function suggestFileName(path: string | null): string {
-  if (!path) return "untitled.excalidraw";
-  const trimmed = path.replace(/\/+$/, "");
-  const idx = trimmed.lastIndexOf("/");
-  const base = idx === -1 ? trimmed : trimmed.slice(idx + 1);
-  return base || "untitled.excalidraw";
-}
-
-function makeEmptyInitialData(theme: ThemeMode): ExcalidrawInitialDataState {
-  return {
-    elements: [],
-    appState: { theme },
-    files: {},
-  };
-}
+import { useCloseGuard } from "./useCloseGuard";
+import { useDiskWatch } from "./useDiskWatch";
+import { useDocBoot } from "./useDocBoot";
+import { useDocPersistence } from "./useDocPersistence";
 
 export function useExcalDoc() {
   const host = useMemo(() => getHost(), []);
   const initialTheme = useMemo(() => loadSavedTheme(), []);
 
-  const [booted, setBooted] = useState(false);
-  const [initialData, setInitialData] =
-    useState<ExcalidrawInitialDataState | null>(null);
-  const [bootError, setBootError] = useState<string | null>(null);
-  const [failedInitialPath, setFailedInitialPath] = useState<string | null>(
-    null,
-  );
   const [docState, setDocState] = useState<DocState>(() =>
-    createInitialDocState(0),
+    createInitialDocState(EMPTY_SCENE_VERSION),
   );
 
   const docStateRef = useRef<DocState>(docState);
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const themeRef = useRef<ThemeMode>(initialTheme);
-  const autosaveRef = useRef<AutosaveScheduler | null>(null);
   const applyingExternalRef = useRef(false);
   const hydratingInitialRef = useRef(true);
 
@@ -115,199 +85,46 @@ export function useExcalDoc() {
     });
   }, []);
 
-  const performSave = useCallback(
-    async (targetPath: string, expectedHash: string | null) => {
-      const api = apiRef.current;
-      if (!api) return;
+  const boot = useDocBoot({
+    host,
+    apiRef,
+    themeRef,
+    updateDocState,
+    applySceneToEditor,
+  });
 
-      autosaveRef.current?.cancel();
-      const elements = api.getSceneElementsIncludingDeleted();
-      const appState = api.getAppState();
-      const files = api.getFiles();
-      const sceneVersion = getSceneVersion(elements);
-      const serialized = serializeScene(elements, appState, files);
+  const persistence = useDocPersistence({
+    host,
+    apiRef,
+    docStateRef,
+    updateDocState,
+  });
 
-      updateDocState((prev) => saveStarted(prev));
+  const watchedPath = docState.lastKnownHash !== null ? docState.path : null;
 
-      try {
-        const savedDoc = await host.save(targetPath, serialized, expectedHash);
-        const next = updateDocState((prev) =>
-          saveSucceeded(prev, savedDoc, sceneVersion),
-        );
-        if (next.status === "dirty" && next.path !== null) {
-          autosaveRef.current?.schedule();
-        }
-      } catch (err) {
-        updateDocState((prev) => saveFailed(prev, err));
-      }
-    },
-    [host, updateDocState],
-  );
+  useDiskWatch({
+    host,
+    watchedPath,
+    docStateRef,
+    themeRef,
+    updateDocState,
+    cancelAutosave: persistence.cancelAutosave,
+    applySceneToEditor,
+  });
 
-  const handleSaveAs = useCallback(async () => {
-    if (docStateRef.current.status === "saving") return;
-    const suggested = suggestFileName(docStateRef.current.path);
-    const chosen = await host.pickSavePath(suggested);
-    if (!chosen) return;
-    await performSave(chosen, null);
-  }, [host, performSave]);
-
-  const handleSave = useCallback(async () => {
-    const current = docStateRef.current;
-    if (current.status === "saving" || current.status === "conflict") return;
-    if (current.path === null) {
-      await handleSaveAs();
-      return;
-    }
-    await performSave(current.path, current.lastKnownHash);
-  }, [handleSaveAs, performSave]);
-
-  const handleOpenWindow = useCallback(async () => {
-    const chosen = await host.pickOpenPath();
-    if (!chosen) return;
-    await host.openWindow(chosen);
-  }, [host]);
-
-  const handleNewWindow = useCallback(async () => {
-    await host.openWindow(null);
-  }, [host]);
-
-  const loadInitialPath = useCallback(
-    async (pathToOpen: string | null) => {
-      if (pathToOpen === null) {
-        setBootError(null);
-        setFailedInitialPath(null);
-        setInitialData(makeEmptyInitialData(themeRef.current));
-        updateDocState(() => createInitialDocState(0));
-        setBooted(true);
-        return;
-      }
-
-      try {
-        const doc = await host.open(pathToOpen);
-        const parsed = parseExcalidrawScene(doc.contents, themeRef.current);
-        setBootError(null);
-        setFailedInitialPath(null);
-        updateDocState(() => loaded(doc, parsed.sceneVersion));
-
-        if (apiRef.current) {
-          applySceneToEditor(parsed);
-        } else {
-          setInitialData({
-            elements: parsed.restored.elements,
-            appState: {
-              ...parsed.restored.appState,
-              theme: themeRef.current,
-            },
-            files: parsed.restored.files,
-            scrollToContent: true,
-          });
-        }
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        setBootError(`Failed to open ${pathToOpen}: ${message}`);
-        setFailedInitialPath(pathToOpen);
-        if (!apiRef.current) {
-          setInitialData(makeEmptyInitialData(themeRef.current));
-        }
-      } finally {
-        setBooted(true);
-      }
-    },
-    [applySceneToEditor, host, updateDocState],
-  );
-
-  useEffect(() => {
-    let active = true;
-    host
-      .initialPath()
-      .then((path) => {
-        if (!active) return;
-        return loadInitialPath(path);
-      })
-      .catch((err) => {
-        if (!active) return;
-        const message = err instanceof Error ? err.message : String(err);
-        setBootError(`Failed to read initial path: ${message}`);
-        setInitialData(makeEmptyInitialData(themeRef.current));
-        setBooted(true);
-      });
-    return () => {
-      active = false;
-    };
-  }, [host, loadInitialPath]);
-
-  useEffect(() => {
-    const scheduler = createAutosaveScheduler(() => {
-      const current = docStateRef.current;
-      if (current.path !== null && current.status === "dirty") {
-        void performSave(current.path, current.lastKnownHash);
-      }
-    });
-    autosaveRef.current = scheduler;
-    return () => {
-      scheduler.dispose();
-      autosaveRef.current = null;
-    };
-  }, [performSave]);
+  useCloseGuard({
+    host,
+    docStateRef,
+    cancelAutosave: persistence.cancelAutosave,
+    waitForInFlightSave: persistence.waitForInFlightSave,
+    ensureScratchPath: persistence.ensureScratchPath,
+    performSave: persistence.performSave,
+    saveConflictCopy: persistence.saveConflictCopy,
+  });
 
   useEffect(() => {
     host.setTitle(windowTitle(docState.path, isDocDirty(docState)));
   }, [host, docState.path, docState.status]);
-
-  useEffect(() => {
-    const watchedPath = docState.path;
-    if (watchedPath === null) return;
-
-    let cancelled = false;
-    let unwatch: (() => void) | null = null;
-
-    const handleDiskChange = (diskDoc: FileDoc) => {
-      if (cancelled) return;
-      const result = externalChange(docStateRef.current, diskDoc);
-      if (result.action === "ignore") return;
-
-      updateDocState(() => result.state);
-      autosaveRef.current?.cancel();
-
-      if (result.action !== "apply") return;
-
-      try {
-        const parsed = parseExcalidrawScene(diskDoc.contents, themeRef.current);
-        updateDocState((prev) => syncSceneVersion(prev, parsed.sceneVersion));
-        applySceneToEditor(parsed);
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        updateDocState((prev) => ({
-          ...prev,
-          error: `Failed to reload ${diskDoc.path}: ${message}`,
-        }));
-      }
-    };
-
-    host
-      .watch(watchedPath, handleDiskChange)
-      .then((stop) => {
-        if (cancelled) {
-          stop();
-        } else {
-          unwatch = stop;
-        }
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        const message = err instanceof Error ? err.message : String(err);
-        updateDocState((prev) => ({
-          ...prev,
-          error: `File watch error: ${message}`,
-        }));
-      });
-
-    return () => {
-      cancelled = true;
-      unwatch?.();
-    };
-  }, [applySceneToEditor, docState.path, host, updateDocState]);
 
   const handleExcalidrawChange = useCallback(
     (
@@ -320,7 +137,7 @@ export function useExcalDoc() {
         saveTheme(appState.theme);
       }
 
-      const version = getSceneVersion(elements);
+      const version = hashElementsVersion(elements);
       if (hydratingInitialRef.current || applyingExternalRef.current) {
         hydratingInitialRef.current = false;
         applyingExternalRef.current = false;
@@ -333,21 +150,37 @@ export function useExcalDoc() {
       if (next !== prev) {
         docStateRef.current = next;
         setDocState(next);
-        if (next.status === "dirty" && next.path !== null) {
-          autosaveRef.current?.schedule();
+        if (next.status === "dirty") {
+          if (next.path === null) {
+            void persistence.ensureScratchPath();
+          } else {
+            persistence.scheduleAutosave();
+          }
         }
       }
     },
-    [updateDocState],
+    [persistence, updateDocState],
   );
+
+  const handleOpenWindow = useCallback(async () => {
+    const chosen = await host.pickOpenPath();
+    if (!chosen) return;
+    await host.openWindow(chosen);
+  }, [host]);
+
+  const handleNewWindow = useCallback(async () => {
+    await host.openWindow(null);
+  }, [host]);
 
   const handleLoadFromDisk = useCallback(() => {
     const diskDoc = docStateRef.current.pendingDiskDoc;
     if (!diskDoc) return;
-    autosaveRef.current?.cancel();
+    persistence.cancelAutosave();
     try {
       const parsed = parseExcalidrawScene(diskDoc.contents, themeRef.current);
-      updateDocState((prev) => loadFromDisk(prev, diskDoc, parsed.sceneVersion));
+      updateDocState((prev) =>
+        loadFromDisk(prev, diskDoc, parsed.sceneVersion),
+      );
       applySceneToEditor(parsed);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -356,36 +189,36 @@ export function useExcalDoc() {
         error: `Failed to load from disk: ${message}`,
       }));
     }
-  }, [applySceneToEditor, updateDocState]);
+  }, [applySceneToEditor, persistence, updateDocState]);
 
   const handleKeepMine = useCallback(() => {
     const diskDoc = docStateRef.current.pendingDiskDoc;
     if (!diskDoc) return;
     updateDocState((prev) => keepMine(prev, diskDoc));
-    autosaveRef.current?.schedule();
-  }, [updateDocState]);
+    persistence.scheduleAutosave();
+  }, [persistence, updateDocState]);
 
   const handleRetry = useCallback(() => {
-    if (bootError !== null && failedInitialPath !== null) {
-      void loadInitialPath(failedInitialPath);
+    if (boot.bootError !== null && boot.failedInitialPath !== null) {
+      void boot.loadInitialPath(boot.failedInitialPath);
       return;
     }
-    void handleSave();
-  }, [bootError, failedInitialPath, handleSave, loadInitialPath]);
+    void persistence.handleRetrySave();
+  }, [boot, persistence]);
 
-  const setApi = useCallback((api: ExcalidrawImperativeAPI) => {
+  const setApi = useCallback((api: ExcalidrawImperativeAPI | null) => {
     apiRef.current = api;
   }, []);
 
   return {
-    booted,
-    initialData,
+    booted: boot.booted,
+    initialData: boot.initialData,
     docState,
-    activeError: docState.error ?? bootError,
+    activeError: docState.error ?? boot.bootError,
     setApi,
     handleExcalidrawChange,
-    handleSave,
-    handleSaveAs,
+    handleSave: persistence.handleSave,
+    handleSaveAs: persistence.handleSaveAs,
     handleOpenWindow,
     handleNewWindow,
     handleLoadFromDisk,
