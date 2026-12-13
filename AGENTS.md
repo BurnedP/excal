@@ -11,8 +11,9 @@ app/                 React + Vite frontend. Upstream Excalidraw + our shell. Sha
   src/host/types.ts  THE HOST CONTRACT (see below). Every host implements it.
   src/host/web.ts    Dev/test host that runs in a normal browser (no native APIs).
 crates/excal-core/   Rust library: open, atomic save, conflict check, file watch. No GUI deps.
-hosts/oxreact/       Runs app/ on Oxreact (V8 + wgpu/Vello, no WebView). Primary candidate.
-hosts/tauri/         Runs app/ on Tauri 2 (system WebKitGTK). Fallback candidate.
+hosts/oxreact/       Runs app/ on Oxreact (V8 + wgpu/Vello, no WebView). THE PRIMARY RUNTIME.
+  spike/             Feasibility spike (reference only). Findings: docs/oxreact-findings.md.
+hosts/tauri/         Runs app/ on Tauri 2 (system WebKitGTK). Fallback; must keep building.
 bench/               Bake-off scripts and results. fixtures/private/ is gitignored (real client diagrams).
 desktop/             .desktop file, MIME type, install script.
 docs/                Design notes.
@@ -23,7 +24,20 @@ tasks/               todo.md (plan), lessons.md, architecture-log.md.
 
 - `@excalidraw/excalidraw` **0.18.0-0d9da45** exactly: the master snapshot of 2026-12-12 (npm `next` tag), the same code excalidraw.com runs. NOT 0.18.1: excalidraw.com now writes a newer arrow-binding format (`mode`, `fixedPoint`) and elbow arrows, and saving those files through 0.18.1 would downgrade them. Bump the snapshot on purpose, never with a range. React 19.
 - Rust stable (system cargo 1.99). Edition 2021.
-- Tauri 2.x, `@oxreact/cli` 0.6.x.
+- Tauri 2.x. `@oxreact/cli` pinned EXACTLY (0.6.1 at the time of the spike): the runtime is weeks old and changes fast.
+
+## Runtime decision (2026-12-13, bake-off on athens, synthetic-663)
+
+| | Oxreact + snapshot | Tauri |
+|---|---|---|
+| Launch to first onChange | 457 ms | 806-886 ms |
+| RSS, 1 window | 287 MiB | 632-692 MiB |
+| RSS, 3 windows | 445 MiB (one process) | ~2 GB (three processes) |
+
+Oxreact is primary. Process model differs per host:
+- **Oxreact: one process, many windows.** The page sees argv only when the app declares a file association, which makes it single-instance: a second launch hands its path to the running process (8-9 ms). `openWindow` opens a new window in the same process. Each window is its own document with its own state. The `.desktop` line is `Exec=excal -- %F`.
+- **Tauri: one process per file** (`openWindow` spawns a process).
+The app must not assume either: no state shared across windows through module globals or localStorage, except the theme preference.
 
 ## The host contract (app/src/host/types.ts)
 
