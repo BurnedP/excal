@@ -28,7 +28,9 @@ export interface Host {
   save(path: string, contents: string, expectedHash: string | null): Promise<FileDoc>;
       // expectedHash = hash we last loaded/saved. If disk hash differs -> HostError Conflict (with disk).
       // null = no check (new file / save as / user chose "keep mine").
-  watch(path: string, onChange: (doc: FileDoc) => void): Promise<() => void>;
+  watch(path: string, knownHash: string | null, onChange: (doc: FileDoc) => void): Promise<() => void>;
+      // knownHash = the hash the app loaded; the watcher reports any disk content that differs
+      // from it, including a write that landed between open() and watch().
       // fires after the file content changes on disk (debounced ~150 ms), including atomic
       // replace (write temp + rename), which is how Claude, git and most editors write.
   pickOpenPath(): Promise<string | null>;
@@ -38,7 +40,10 @@ export interface Host {
   scratchPath(): Promise<string>;
       // a new unique absolute path for an untitled drawing, in the app's data dir
       // (~/.local/share/excal/scratch/untitled-YYYYMMDD-HHMMSS.excalidraw). The file is not created.
-  onCloseRequested(handler: () => Promise<void>): () => void;
-      // the host calls handler when the user closes the window and waits for it (at most 3 s)
-      // before closing. The app flushes any pending save there. Returns an unsubscribe function.
+  onCloseRequested(handler: () => Promise<boolean>): () => void;
+      // the host calls handler when the user closes the window. true = close now. false = keep
+      // the window open (the final save failed; the app shows why and offers Save as / Discard).
+      // The host waits up to 10 s; with no answer (hung page) it closes. Returns unsubscribe.
+  closeWindow(): Promise<void>;
+      // close this window now without asking the app again ("Discard and close").
 }

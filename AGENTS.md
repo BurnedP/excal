@@ -62,7 +62,9 @@ export interface Host {
   save(path: string, contents: string, expectedHash: string | null): Promise<FileDoc>;
       // expectedHash = hash we last loaded/saved. If disk hash differs -> HostError Conflict (with disk).
       // null = no check (new file / save as / user chose "keep mine").
-  watch(path: string, onChange: (doc: FileDoc) => void): Promise<() => void>;
+  watch(path: string, knownHash: string | null, onChange: (doc: FileDoc) => void): Promise<() => void>;
+      // knownHash = the hash the app loaded; the watcher reports any disk content that differs
+      // from it, including a write that landed between open() and watch().
       // fires after the file content changes on disk (debounced ~150 ms), including atomic
       // replace (write temp + rename), which is how Claude, git and most editors write.
   pickOpenPath(): Promise<string | null>;
@@ -71,10 +73,13 @@ export interface Host {
   openWindow(path: string | null): Promise<void>;     // new independent window for path (or empty)
   scratchPath(): Promise<string>;
       // a new unique absolute path for an untitled drawing, in the app's data dir
-      // (~/.local/share/excal/scratch/untitled-YYYYMMDD-HHMMSS.excalidraw). The file is not created.
-  onCloseRequested(handler: () => Promise<void>): () => void;
-      // the host calls handler when the user closes the window and waits for it (at most 3 s)
-      // before closing. The app flushes any pending save there. Returns an unsubscribe function.
+      // (~/.local/share/excal/scratch/untitled-YYYYMMDD-HHMMSS-<pid>-<4 random hex>.excalidraw). Unique across processes. The file is not created.
+  onCloseRequested(handler: () => Promise<boolean>): () => void;
+      // the host calls handler when the user closes the window. true = close now. false = keep
+      // the window open (the final save failed; the app shows why and offers Save as / Discard).
+      // The host waits up to 10 s; with no answer (hung page) it closes. Returns unsubscribe.
+  closeWindow(): Promise<void>;
+      // close this window now without asking the app again ("Discard and close").
 }
 ```
 
@@ -94,18 +99,28 @@ pub fn open(path: &Path) -> Result<FileDoc, CoreError>;
 pub fn save(path: &Path, contents: &str, expected_hash: Option<&str>) -> Result<FileDoc, CoreError>;
 pub fn hash(contents: &str) -> String;
 pub struct Watcher { /* drop = stop */ }
-pub fn watch(path: &Path, on_change: impl Fn(FileDoc) + Send + 'static) -> Result<Watcher, CoreError>;
+pub fn watch(path: &Path, known_hash: Option<&str>, on_change: impl Fn(FileDoc) + Send + 'static) -> Result<Watcher, CoreError>;
 ```
 
-Rules for `save`: validate `contents` parses as Excalidraw JSON, write to a temp file in the same directory, fsync, rename over the target, fsync the directory. Keep the original file's permissions. Never leave a temp file behind on error. A crash at any point leaves either the old file or the new one, never a partial one.
+Rules for `save` (v3, after the 2026-12-13 data-safety review):
+- `expected_hash` is Some and the file is missing: return `NotFound` (moved or deleted by git/mv). Never recreate it silently.
+- Target not writable by the user (e.g. `chmod a-w`): return `Io` ("file is read-only"). Never replace it via rename.
+- Re-check the disk hash after the temp file is fsynced, immediately before the rename, to shrink the check-to-rename race to microseconds.
+- `open` rejects non-UTF-8 content as `Invalid` (no lossy decode anywhere).
+- Then: validate `contents` parses as Excalidraw JSON, write to a temp file in the same directory, fsync, rename over the target, fsync the directory. Keep the original file's permissions. Never leave a temp file behind on error. A crash at any point leaves either the old file or the new one, never a partial one.
 
-Rules for `watch`: watch the parent directory and filter by file name (an atomic rename replaces the inode, so watching the file itself goes deaf after the first external save). Debounce ~150 ms. Emit only when the content hash differs from the last emitted/opened hash. Ignore unparseable intermediate states (retry once after the debounce, then skip).
+Rules for `watch`: start from `known_hash` when given (else the disk hash). Treat notify rescan/overflow events (no paths) as a possible change to our file. Watch the parent directory and filter by file name (an atomic rename replaces the inode, so watching the file itself goes deaf after the first external save). Debounce ~150 ms. Emit only when the content hash differs from the last emitted/opened hash. Ignore unparseable intermediate states (retry once after the debounce, then skip).
 
 ## Frontend behaviour (app/)
 
 - Start: `initialPath()`. Load it, or show an empty canvas titled `Untitled · excal`.
 - Untitled drawings never get lost: on the first edit, take `scratchPath()` as the doc's path and autosave there like any file. The title still says `Untitled · excal` while the path is inside the scratch dir. Save as moves it to a real path (write the new file; leave the scratch file).
-- Close: `onCloseRequested` cancels the autosave timer and, if dirty and not in conflict, saves immediately. In conflict, it saves the user's version next to the file as `name.conflict-YYYYMMDD-HHMMSS.excalidraw` instead of overwriting, so neither side is lost.
+- Close: `onCloseRequested` cancels the autosave timer and, if dirty and not in conflict, saves immediately. In conflict, it saves the user's version next to the file as `name.conflict-YYYYMMDD-HHMMSS-<4 hex>.excalidraw` instead of overwriting, so neither side is lost. If the final save fails for any non-conflict reason, it saves to a new `scratchPath()` and closes; if that also fails, it returns false, keeps the window open and shows a bar: "Couldn't save: <reason>" with "Save as…" and "Discard and close" (`closeWindow()`).
+- Save gets NotFound (file moved or deleted): show a bar "This file was moved or deleted." with "Save here again" (expectedHash null) and "Save as…". Autosave pauses until the user picks.
+- A reload whose contents fail to parse goes to `conflict` with that disk doc pending; it never adopts the new hash while the editor shows the old scene.
+- Save as during a conflict resolves the conflict for the new path (the pending disk doc belonged to the old path). "Keep mine" never changes the doc's path.
+- Dirty tracking covers elements AND the saved appState fields (viewBackgroundColor, grid).
+- Scratch detection matches the scratch dir pattern `/excal/scratch/untitled-`, not any `/scratch/` folder.
 - Title: `name.excalidraw · excal`, with a leading `● ` while there are unsaved changes.
 - Ctrl+S saves now. Autosave 1.5 s after the last change when the doc has a path and is dirty.
 - Ctrl+Shift+S save as. Ctrl+O and Ctrl+N open a NEW window (`openWindow`); a window holds one file for its whole life.
