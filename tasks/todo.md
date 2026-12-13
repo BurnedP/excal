@@ -5,7 +5,7 @@ Goal: native window per `.excalidraw` file, upstream editor, save in place, live
 Team: Apollo orchestrates and merges. Neon (Gemini 4 Neon High via agy) takes routine coding. Opus takes the risky parts. Every result is logged in `architecture-log.md`.
 
 ## Wave 1 (parallel)
-- [ ] A. Oxreact feasibility on athens (NVIDIA, Wayland): upstream Excalidraw 0.18.1 under `oxreact dev` and `oxreact build`; map native modules, argv, events to JS, multi-window, title. **Opus** (new runtime, 17 days old, unknown failure modes)
+- [x] A. Oxreact feasibility on athens (NVIDIA, Wayland): upstream Excalidraw 0.18.1 under `oxreact dev` and `oxreact build`; map native modules, argv, events to JS, multi-window, title. **Opus** (new runtime, 17 days old, unknown failure modes)
 - [x] B. `crates/excal-core`: open, atomic save, conflict, watcher + tests. **Neon**
 - [x] C. `app/`: frontend, web host, state modules + vitest. **Neon**
 
