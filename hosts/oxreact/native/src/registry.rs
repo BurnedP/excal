@@ -40,7 +40,12 @@ struct Slot<H> {
 
 impl<H> Slot<H> {
     fn new(label: String) -> Self {
-        Self { label, handle: None, doc: None, watch: None }
+        Self {
+            label,
+            handle: None,
+            doc: None,
+            watch: None,
+        }
     }
 }
 
@@ -85,13 +90,12 @@ impl<H> Default for Registry<H> {
 
 impl<H: Clone> Registry<H> {
     fn slots(&self) -> std::sync::MutexGuard<'_, BTreeMap<AppWindowId, Slot<H>>> {
-        self.slots.lock().unwrap_or_else(|poison| poison.into_inner())
+        self.slots
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    fn slot<'a>(
-        slots: &'a mut BTreeMap<AppWindowId, Slot<H>>,
-        key: &WindowKey,
-    ) -> &'a mut Slot<H> {
+    fn slot<'a>(slots: &'a mut BTreeMap<AppWindowId, Slot<H>>, key: &WindowKey) -> &'a mut Slot<H> {
         let slot = slots
             .entry(key.id)
             .or_insert_with(|| Slot::new(key.label.clone()));
@@ -116,13 +120,19 @@ impl<H: Clone> Registry<H> {
     /// A label no live or past window of this process has used. Labels are
     /// not document identity: a window keeps its label after Save As.
     pub fn allocate_label(&self, prefix: &str) -> String {
-        format!("{prefix}-{}", self.next_label.fetch_add(1, Ordering::Relaxed))
+        format!(
+            "{prefix}-{}",
+            self.next_label.fetch_add(1, Ordering::Relaxed)
+        )
     }
 
     /// Mark `doc_key` as being opened. `None` when another open of the same
     /// document is in flight (two launches of one file in a row).
     pub fn begin_opening(&self, doc_key: &Path) -> Option<Opening<'_>> {
-        let mut opening = self.opening.lock().unwrap_or_else(|poison| poison.into_inner());
+        let mut opening = self
+            .opening
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         opening.insert(doc_key.to_path_buf()).then(|| Opening {
             set: &self.opening,
             key: doc_key.to_path_buf(),
@@ -131,7 +141,12 @@ impl<H: Clone> Registry<H> {
 
     /// Make `watch` this window's only watcher and the document it holds.
     /// Returns the watcher it replaces, for the caller to drop.
-    pub fn set_watch(&self, key: &WindowKey, doc_key: PathBuf, watch: LiveWatch) -> Option<LiveWatch> {
+    pub fn set_watch(
+        &self,
+        key: &WindowKey,
+        doc_key: PathBuf,
+        watch: LiveWatch,
+    ) -> Option<LiveWatch> {
         let mut slots = self.slots();
         let slot = Self::slot(&mut slots, key);
         slot.doc = Some(doc_key);
@@ -151,7 +166,11 @@ impl<H: Clone> Registry<H> {
     }
 
     pub fn watch_id(&self, id: AppWindowId) -> Option<String> {
-        self.slots().get(&id)?.watch.as_ref().map(|live| live.id.clone())
+        self.slots()
+            .get(&id)?
+            .watch
+            .as_ref()
+            .map(|live| live.id.clone())
     }
 
     /// Forget a closed window.
@@ -166,7 +185,12 @@ impl<H: Clone> Registry<H> {
         let mut slots = self.slots();
         let dead: Vec<AppWindowId> = slots
             .iter()
-            .filter(|(id, slot)| !is_live(&WindowKey { id: **id, label: slot.label.clone() }))
+            .filter(|(id, slot)| {
+                !is_live(&WindowKey {
+                    id: **id,
+                    label: slot.label.clone(),
+                })
+            })
             .map(|(id, _)| *id)
             .collect();
         dead.into_iter()
@@ -176,20 +200,36 @@ impl<H: Clone> Registry<H> {
     }
 
     /// The live window that holds `doc_key`, if any.
-    pub fn holder_of(&self, doc_key: &Path, is_live: impl Fn(&WindowKey) -> bool) -> Option<WindowKey> {
+    pub fn holder_of(
+        &self,
+        doc_key: &Path,
+        is_live: impl Fn(&WindowKey) -> bool,
+    ) -> Option<WindowKey> {
         self.slots().iter().find_map(|(id, slot)| {
-            let key = WindowKey { id: *id, label: slot.label.clone() };
+            let key = WindowKey {
+                id: *id,
+                label: slot.label.clone(),
+            };
             (slot.doc.as_deref() == Some(doc_key) && is_live(&key)).then_some(key)
         })
     }
 
     /// A handle of some live window, preferring `preferred`.
-    pub fn live_handle(&self, preferred: AppWindowId, is_live: impl Fn(&WindowKey) -> bool) -> Option<H> {
+    pub fn live_handle(
+        &self,
+        preferred: AppWindowId,
+        is_live: impl Fn(&WindowKey) -> bool,
+    ) -> Option<H> {
         let slots = self.slots();
         let live = |id: &AppWindowId, slot: &Slot<H>| {
-            is_live(&WindowKey { id: *id, label: slot.label.clone() })
+            is_live(&WindowKey {
+                id: *id,
+                label: slot.label.clone(),
+            })
         };
-        let first = slots.get_key_value(&preferred).filter(|(id, slot)| live(id, slot));
+        let first = slots
+            .get_key_value(&preferred)
+            .filter(|(id, slot)| live(id, slot));
         first
             .into_iter()
             .chain(slots.iter())
