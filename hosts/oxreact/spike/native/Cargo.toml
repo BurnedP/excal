@@ -1,0 +1,19 @@
+[package]
+name = "excal-oxreact-native"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+excal-core-stub = { path = "../core-stub" }
+oxreact-native = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Standalone for `cargo check` here. The repo root may hold a workspace for
+# crates/; this crate is built by `oxreact build` inside its own generated one.
+[workspace]

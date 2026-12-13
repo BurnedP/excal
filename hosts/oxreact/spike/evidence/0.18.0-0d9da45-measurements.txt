@@ -1,0 +1,49 @@
+# 0.18.0-0d9da45 build (clean rebuild after the power loss), dist/excal-spike
+# athens RTX 3070 / Vulkan (NVIDIA 615.78.08), inside a headless nested mutter (1280x800@60, WAYLAND_DISPLAY=excal-bench-0)
+# because the real GNOME session was locked; the locked session withholds frame callbacks.
+# fixture: bench/fixtures/synthetic-663.excalidraw (public). onChangeMs = spawn -> first Excalidraw onChange with the scene.
+## startup x3
+{
+  "mode": "startup",
+  "results": [
+    {
+      "run": 1,
+      "onChangeMs": 516,
+      "readyMs": 624,
+      "pageOnChangeMs": 377,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 298.7,
+      "hwmMiB": 286.9
+    },
+    {
+      "run": 2,
+      "onChangeMs": 457,
+      "readyMs": 538,
+      "pageOnChangeMs": 322,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 287.3,
+      "hwmMiB": 273.6
+    },
+    {
+      "run": 3,
+      "onChangeMs": 442,
+      "readyMs": 544,
+      "pageOnChangeMs": 302,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 285.5,
+      "hwmMiB": 271.7
+    }
+  ],
+  "medianOnChangeMs": 457,
+  "medianRssMiB": 287.3
+}
+## 3 windows in one process (single instance), x3
+{"mode":"multi","windows":3,"oneWindow":{"pids":2,"rssMiB":296.5,"hwmMiB":282.8},"allWindows":{"pids":2,"rssMiB":450.9,"hwmMiB":437.2}}
+{"mode":"multi","windows":3,"oneWindow":{"pids":2,"rssMiB":291.3,"hwmMiB":280.2},"allWindows":{"pids":2,"rssMiB":440.8,"hwmMiB":427}}
+{"mode":"multi","windows":3,"oneWindow":{"pids":2,"rssMiB":300.4,"hwmMiB":288},"allWindows":{"pids":2,"rssMiB":444.5,"hwmMiB":430.7}}
+## binary
+110924544 bytes dist/excal-spike
+52342328 bytes dist/installers/excal-spike-0.0.0-x86_64.AppImage

@@ -1,0 +1,97 @@
+# 0.18.1 build, athens RTX 3070 / Vulkan. First part: real GNOME session, private file large-663 (663 elements, numbers only).
+## startup x3
+{
+  "mode": "startup",
+  "results": [
+    {
+      "run": 1,
+      "wallMs": 536,
+      "pageMs": 382,
+      "sinceOriginMs": 485,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 268.4,
+      "hwmMiB": 254.8
+    },
+    {
+      "run": 2,
+      "wallMs": 556,
+      "pageMs": 400,
+      "sinceOriginMs": 516,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 280.8,
+      "hwmMiB": 270.8
+    },
+    {
+      "run": 3,
+      "wallMs": 464,
+      "pageMs": 309,
+      "sinceOriginMs": 426,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 273.2,
+      "hwmMiB": 262
+    }
+  ],
+  "medianWallMs": 536,
+  "medianRssMiB": 273.2
+}
+## 3 windows in one process (single instance), x3
+{"mode":"multi","windows":3,"oneWindow":{"pids":2,"rssMiB":275.5,"hwmMiB":262},"allWindows":{"pids":2,"rssMiB":417.5,"hwmMiB":404.2}}
+{"mode":"multi","windows":3,"oneWindow":{"pids":2,"rssMiB":275.5,"hwmMiB":264.5},"allWindows":{"pids":2,"rssMiB":427.6,"hwmMiB":414.4}}
+{"mode":"multi","windows":3,"oneWindow":{"pids":2,"rssMiB":271.3,"hwmMiB":261.5},"allWindows":{"pids":2,"rssMiB":422.7,"hwmMiB":410.9}}
+## window title read through XWayland (env -u WAYLAND_DISPLAY), xdotool getwindowname
+synthetic.excalidraw · excal
+## first launch after build (cold NVIDIA shader cache), empty scene, prebuilt runtime
+oxreact-startup accessibility-adapter 0.095 ms
+oxreact-startup static-pipelines 544.914 ms
+oxreact-startup adapter 1025.977 ms
+oxreact-gpu: selected Vulkan adapter "NVIDIA GeForce RTX 3070" (DiscreteGpu) [NVIDIA (615.78.08)]
+oxreact-startup first-resource-drain-and-latch 1596.269 ms
+console.log: EXCAL ready {"ms":2481,"sinceOrigin":2816,"elements":0}
+
+# Re-measured after the power loss with the public fixture, same method as 0.18.0-0d9da45-measurements.txt
+# (nested headless mutter 1280x800@60, onChangeMs = spawn -> first onChange with the scene). Binary: 106.9 MiB.
+## startup x3, synthetic-663
+{
+  "mode": "startup",
+  "results": [
+    {
+      "run": 1,
+      "onChangeMs": 332,
+      "readyMs": 1274,
+      "pageOnChangeMs": 167,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 325.2,
+      "hwmMiB": 324.4
+    },
+    {
+      "run": 2,
+      "onChangeMs": 328,
+      "readyMs": 451,
+      "pageOnChangeMs": 199,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 296,
+      "hwmMiB": 285
+    },
+    {
+      "run": 3,
+      "onChangeMs": 334,
+      "readyMs": 457,
+      "pageOnChangeMs": 204,
+      "elements": 663,
+      "pids": 2,
+      "rssMiB": 292.1,
+      "hwmMiB": 281.1
+    }
+  ],
+  "medianOnChangeMs": 332,
+  "medianRssMiB": 296
+}
+## 3 windows in one process, x3, synthetic-663
+{"mode":"multi","windows":3,"oneWindow":{"pids":2,"rssMiB":282.2,"hwmMiB":271.8},"allWindows":{"pids":2,"rssMiB":443.6,"hwmMiB":431.7}}
+{"mode":"multi","windows":3,"oneWindow":{"pids":2,"rssMiB":286.1,"hwmMiB":273.2},"allWindows":{"pids":2,"rssMiB":431.7,"hwmMiB":418}}
+{"mode":"multi","windows":3,"oneWindow":{"pids":2,"rssMiB":289.3,"hwmMiB":275.8},"allWindows":{"pids":2,"rssMiB":438.2,"hwmMiB":428.6}}

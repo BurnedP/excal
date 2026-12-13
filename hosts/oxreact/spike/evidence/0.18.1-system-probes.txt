@@ -1,0 +1,19 @@
+== page reads text that wl-copy put on the system clipboard
+console.log: EXCAL probes {"clipboard":"object","clipboardReadText":"function","clipboardRead":"function","clipboardWrite":"function","ClipboardItem":"function","showOpenFilePicker":"undefined","showSaveFilePicker":"unde
+console.log: EXCAL probe-clipboard-read {"ok":true,"text":"excal-probe-from-wl-copy"}
+console.log: EXCAL ready {"ms":439,"sinceOrigin":547,"elements":60}
+== page writes text, wl-paste reads it
+console.log: EXCAL probes {"clipboard":"object","clipboardReadText":"function","clipboardRead":"function","clipboardWrite":"function","ClipboardItem":"function","showOpenFilePicker":"undefined","showSaveFilePicker":"unde
+console.log: EXCAL probe-clipboard-write {"ok":true,"length":21}
+console.log: EXCAL ready {"ms":475,"sinceOrigin":595,"elements":60}
+wl-paste after page write: excal-probe-from-page
+== page reads an image that wl-copy put on the system clipboard
+console.log: EXCAL probes {"clipboard":"object","clipboardReadText":"function","clipboardRead":"function","clipboardWrite":"function","ClipboardItem":"function","showOpenFilePicker":"undefined","showSaveFilePicker":"unde
+console.log: EXCAL probe-image-read {"ok":true,"types":["image/png"],"pngBytes":106}
+console.log: EXCAL ready {"ms":489,"sinceOrigin":606,"elements":60}
+== native open dialog goes through the XDG portal
+console.log: EXCAL probes {"clipboard":"object","clipboardReadText":"function","clipboardRead":"function","clipboardWrite":"function","ClipboardItem":"function","showOpenFilePicker":"undefined","showSaveFilePicker":"unde
+console.log: EXCAL ready {"ms":395,"sinceOrigin":507,"elements":60}
+method call -> destination=org.freedesktop.portal.Desktop path=/org/freedesktop/portal/desktop; interface=org.freedesktop.portal.FileChooser; member=OpenFile
+   string "Open drawing"
+                  string "Excalidraw"

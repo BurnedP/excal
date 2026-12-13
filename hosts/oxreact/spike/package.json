@@ -1,0 +1,27 @@
+{
+  "name": "excal-oxreact-spike",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "predev": "node scripts/copy-fonts.mjs",
+    "dev": "vite",
+    "build": "node scripts/copy-fonts.mjs && vite build",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@excalidraw/excalidraw": "0.18.0-0d9da45",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@oxreact/cli": "0.6.1",
+    "@oxreact/vite-plugin": "0.6.1",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "5.2.0",
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
+  }
+}

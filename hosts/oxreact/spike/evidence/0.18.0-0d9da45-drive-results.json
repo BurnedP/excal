@@ -1,0 +1,181 @@
+[
+  {
+    "name": "load scene from argv",
+    "ok": true,
+    "detail": "{\"ms\":384,\"sinceOrigin\":490,\"elements\":60}"
+  },
+  {
+    "name": "screenshot",
+    "ok": true,
+    "detail": "$SCRATCH/next-ev/synthetic-nvidia.png"
+  },
+  {
+    "name": "T key selects the text tool",
+    "ok": true,
+    "detail": {
+      "tool": "text",
+      "keys": [
+        "Escape:Escape:BODY:false",
+        "t:KeyT:BODY:false"
+      ]
+    }
+  },
+  {
+    "name": "click opens the text editor",
+    "ok": true,
+    "detail": {
+      "editing": "true TEXTAREA"
+    }
+  },
+  {
+    "name": "type into a text element",
+    "ok": true,
+    "detail": {
+      "typed": [
+        "Hello oxreact 42"
+      ],
+      "before": 60,
+      "after": 61
+    }
+  },
+  {
+    "name": "dirty title after edit",
+    "ok": true,
+    "detail": {}
+  },
+  {
+    "name": "paste image",
+    "ok": true,
+    "detail": {
+      "images": 1,
+      "files": 1
+    }
+  },
+  {
+    "name": "copy + paste elements (system clipboard types)",
+    "ok": true,
+    "detail": {
+      "selected": 62,
+      "n1": 62,
+      "n2": 124,
+      "copiedTypes": [
+        "application/vnd.excalidraw.clipboard+json",
+        "text/plain"
+      ]
+    }
+  },
+  {
+    "name": "copy + paste elements (all copied types kept)",
+    "ok": false,
+    "detail": {
+      "n3": 124,
+      "n4": 124,
+      "pasteItemKinds": [
+        "file:application/vnd.excalidraw.clipboard+json",
+        "string:text/plain"
+      ],
+      "installed": true
+    }
+  },
+  {
+    "name": "Ctrl+S saves",
+    "ok": true,
+    "detail": {
+      "saved": "{\"path\":\"$SCRATCH/scene.excalidraw\",\"hash\":\"4618056ad292d2c4473c44497b591ce503f89121d42830ac65ed8023a229bb1f\"}",
+      "diskChanged": true
+    }
+  },
+  {
+    "name": "clean title after save",
+    "ok": true,
+    "detail": {}
+  },
+  {
+    "name": "external rewrite reloads canvas",
+    "ok": true,
+    "detail": {
+      "applied": "{\"hash\":\"d0601703fb5f70bbc6895507ce97dd9dfce45796c913cb8867a83791bd15ff98\",\"elements\":5}",
+      "count": 5
+    }
+  },
+  {
+    "name": "Ctrl+O opens file in new window",
+    "ok": true,
+    "detail": {
+      "windows": [
+        {
+          "focused": true,
+          "label": "main",
+          "ready": true,
+          "windowId": "1"
+        },
+        {
+          "focused": true,
+          "label": "window-2",
+          "ready": true,
+          "windowId": "2"
+        }
+      ]
+    }
+  },
+  {
+    "name": "window.open + create_window",
+    "ok": true,
+    "detail": {
+      "windows": [
+        {
+          "focused": true,
+          "label": "main",
+          "ready": true,
+          "windowId": "1"
+        },
+        {
+          "focused": true,
+          "label": "window-2",
+          "ready": true,
+          "windowId": "2"
+        },
+        {
+          "focused": true,
+          "label": "window-3",
+          "ready": true,
+          "windowId": "3"
+        },
+        {
+          "focused": true,
+          "label": "window-4",
+          "ready": true,
+          "windowId": "4"
+        }
+      ]
+    }
+  },
+  {
+    "name": "argv from Rust",
+    "ok": true,
+    "detail": [
+      "$SCRATCH/next-hooks",
+      "--test-control",
+      "$SOCK",
+      "--",
+      "$SCRATCH/scene.excalidraw"
+    ]
+  },
+  {
+    "name": "close flushes unsaved edits, then closes",
+    "ok": true,
+    "detail": {
+      "dirtyBeforeClose": true,
+      "veto": {
+        "closed": false
+      },
+      "flushed": "{\"dirty\":false}",
+      "diskChanged": true,
+      "windows": [
+        "main",
+        "window-3",
+        "window-4"
+      ]
+    }
+  }
+]
