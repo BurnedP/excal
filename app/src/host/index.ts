@@ -1,4 +1,5 @@
 import type { Host } from "./types";
+import { createTauriHost, isTauriRuntime } from "./tauri";
 import { createWebHost } from "./web";
 
 declare global {
@@ -16,7 +17,7 @@ export function getHost(): Host {
     return window.__excalHost;
   }
   if (!cachedHost) {
-    cachedHost = createWebHost();
+    cachedHost = isTauriRuntime() ? createTauriHost() : createWebHost();
   }
   return cachedHost;
 }

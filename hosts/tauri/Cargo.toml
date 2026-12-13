@@ -1,0 +1,27 @@
+[package]
+name = "excal-tauri"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Tauri 2 desktop host for excal"
+
+[features]
+# Embeds ../../app/dist into the binary so `cargo build --release` produces a
+# standalone app without requiring cargo-tauri. Disable with `--no-default-features`
+# to attach to the Vite dev server (http://localhost:5173).
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+excal-core = { path = "../../crates/excal-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+
+[dev-dependencies]
+tempfile = "3"
