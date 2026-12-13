@@ -205,6 +205,19 @@ export function loadFromDisk(
   };
 }
 
+export function assignScratchPath(
+  state: DocState,
+  scratchPath: string,
+): DocState {
+  if (state.path !== null) {
+    return state;
+  }
+  return {
+    ...state,
+    path: scratchPath,
+  };
+}
+
 export function isDocDirty(state: DocState): boolean {
   return state.status !== "clean";
 }

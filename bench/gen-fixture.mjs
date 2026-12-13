@@ -82,8 +82,20 @@ function computeBudget(total) {
   return { frames, shapes, arrows, texts };
 }
 
-function baseFields(id, type, geom, style, seq, rng, frameId) {
-  return {
+const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+function makeFractionalIndex(seq) {
+  if (seq < 62) return `a${BASE62[seq]}`;
+  const b = seq - 62;
+  if (b < 62 * 62) {
+    return `b${BASE62[Math.floor(b / 62)]}${BASE62[b % 62]}`;
+  }
+  const c = b - 62 * 62;
+  return `c${BASE62[Math.floor(c / (62 * 62))]}${BASE62[Math.floor((c / 62) % 62)]}${BASE62[c % 62]}`;
+}
+
+function baseFields(id, type, geom, style, seq, rng, frameId, bindings = "legacy") {
+  const base = {
     id,
     type,
     x: r2(geom.x),
@@ -110,9 +122,13 @@ function baseFields(id, type, geom, style, seq, rng, frameId) {
     link: null,
     locked: false,
   };
+  if (bindings === "new") {
+    return { ...base, created: BASE_UPDATED_MS + seq * 1000 };
+  }
+  return base;
 }
 
-function buildClusters(shapeCount, frameCount, rng) {
+function buildClusters(shapeCount, frameCount, rng, bindings = "legacy") {
   const targetPerCluster = 16;
   const count = Math.max(1, frameCount, Math.ceil(shapeCount / targetPerCluster));
   const cols = Math.ceil(Math.sqrt(count));
@@ -135,7 +151,7 @@ function buildClusters(shapeCount, frameCount, rng) {
         roughness: 0,
         roundness: null,
       };
-      frames.push({ ...baseFields(frameId, "frame", geom, style, i + 1, rng, null), name: `Cluster ${i + 1}` });
+      frames.push({ ...baseFields(frameId, "frame", geom, style, i + 1, rng, null, bindings), name: `Cluster ${i + 1}` });
     }
     clusters.push({ index: i, col, row, x, y, width: CLUSTER_W, height: CLUSTER_H, frameId });
   }
@@ -170,7 +186,7 @@ function shapeGeometry(type, isBackdrop, slotX, slotY, cluster, rng) {
   return { x: slotX, y: slotY, width, height };
 }
 
-function buildShapes(shapeCount, clusters, startSeq, rng) {
+function buildShapes(shapeCount, clusters, startSeq, rng, bindings = "legacy") {
   const backdrops = [];
   const nodes = [];
   const slotsPerCluster = new Map();
@@ -195,7 +211,7 @@ function buildShapes(shapeCount, clusters, startSeq, rng) {
       roundness: type === "ellipse" ? { type: 2 } : (rng() < 0.9 ? { type: 3 } : null),
     };
     const id = makeId("shp", i + 1, rng);
-    const el = baseFields(id, type, geom, style, startSeq + i, rng, cluster.frameId);
+    const el = baseFields(id, type, geom, style, startSeq + i, rng, cluster.frameId, bindings);
     const meta = { el, clusterIndex: cluster.index, isBackdrop };
     if (isBackdrop) backdrops.push(meta);
     else nodes.push(meta);
@@ -258,7 +274,21 @@ function pickArrowStyle(rng) {
   };
 }
 
-function createBoundArrowSpec(idx, nodes, byCluster, rng) {
+function buildElbowPoints(dx, dy) {
+  const midX = r2(dx * 0.5);
+  return [[0, 0], [midX, 0], [midX, r2(dy)], [r2(dx), r2(dy)]];
+}
+
+function fixedPointForEdge(shape, px, py) {
+  const fx = shape.width > 0 ? (px - shape.x) / shape.width : 0.5;
+  const fy = shape.height > 0 ? (py - shape.y) / shape.height : 0.5;
+  return [
+    r2(Math.max(0, Math.min(1, fx))),
+    r2(Math.max(0, Math.min(1, fy))),
+  ];
+}
+
+function createBoundArrowSpec(idx, nodes, byCluster, rng, bindings = "legacy") {
   const srcMeta = nodes[idx % nodes.length];
   const sameCluster = byCluster.get(srcMeta.clusterIndex) || [];
   const pool = rng() < 0.25 || sameCluster.length < 2 ? nodes : sameCluster;
@@ -271,6 +301,30 @@ function createBoundArrowSpec(idx, nodes, byCluster, rng) {
   const dcy = dstMeta.el.y + dstMeta.el.height / 2;
   const [sx, sy] = edgePoint(srcMeta.el, dcx - scx, dcy - scy, gap);
   const [ex, ey] = edgePoint(dstMeta.el, scx - dcx, scy - dcy, gap);
+  const frameId = srcMeta.el.frameId === dstMeta.el.frameId ? srcMeta.el.frameId : null;
+
+  if (bindings === "new") {
+    const startMode = idx % 3 === 1 ? "inside" : "orbit";
+    const endMode = idx % 4 === 2 ? "inside" : "orbit";
+    return {
+      x: sx,
+      y: sy,
+      dx: ex - sx,
+      dy: ey - sy,
+      startBinding: {
+        elementId: srcMeta.el.id,
+        mode: startMode,
+        fixedPoint: fixedPointForEdge(srcMeta.el, sx, sy),
+      },
+      endBinding: {
+        elementId: dstMeta.el.id,
+        mode: endMode,
+        fixedPoint: fixedPointForEdge(dstMeta.el, ex, ey),
+      },
+      frameId,
+    };
+  }
+
   return {
     x: sx,
     y: sy,
@@ -278,7 +332,7 @@ function createBoundArrowSpec(idx, nodes, byCluster, rng) {
     dy: ey - sy,
     startBinding: { elementId: srcMeta.el.id, focus: 0, gap },
     endBinding: { elementId: dstMeta.el.id, focus: 0, gap },
-    frameId: srcMeta.el.frameId === dstMeta.el.frameId ? srcMeta.el.frameId : null,
+    frameId,
   };
 }
 
@@ -298,7 +352,7 @@ function createFreeArrowSpec(idx, clusters, rng) {
   };
 }
 
-function buildArrows(arrowCount, nodes, clusters, startSeq, rng) {
+function buildArrows(arrowCount, nodes, clusters, startSeq, rng, bindings = "legacy") {
   const arrows = [];
   const boundMap = new Map();
   const addBound = (targetId, ref) => {
@@ -313,25 +367,63 @@ function buildArrows(arrowCount, nodes, clusters, startSeq, rng) {
   for (let i = 0; i < arrowCount; i++) {
     const id = makeId("arr", i + 1, rng);
     const style = pickArrowStyle(rng);
-    const spec = i < boundTarget
-      ? createBoundArrowSpec(i, nodes, byCluster, rng)
+    const isBound = i < boundTarget;
+    const spec = isBound
+      ? createBoundArrowSpec(i, nodes, byCluster, rng, bindings)
       : createFreeArrowSpec(i, clusters, rng);
     if (spec.startBinding && spec.endBinding) {
       addBound(spec.startBinding.elementId, { id, type: "arrow" });
       addBound(spec.endBinding.elementId, { id, type: "arrow" });
     }
-    const points = buildArrowPoints(spec.dx, spec.dy, rng);
+    const isElbow = bindings === "new" && isBound && i % 2 === 0;
+    const arrowStyle = isElbow ? { ...style, roundness: null } : style;
+    const points = isElbow
+      ? buildElbowPoints(spec.dx, spec.dy)
+      : buildArrowPoints(spec.dx, spec.dy, rng);
     const { width, height } = pointsBounds(points);
-    arrows.push({
-      ...baseFields(id, "arrow", { x: spec.x, y: spec.y, width, height }, style, startSeq + i, rng, spec.frameId),
-      points,
-      lastCommittedPoint: null,
-      startBinding: spec.startBinding,
-      endBinding: spec.endBinding,
-      startArrowhead: style.startArrowhead,
-      endArrowhead: style.endArrowhead,
-      elbowed: false,
-    });
+    const base = baseFields(
+      id,
+      "arrow",
+      { x: spec.x, y: spec.y, width, height },
+      arrowStyle,
+      startSeq + i,
+      rng,
+      spec.frameId,
+      bindings,
+    );
+    if (bindings === "new") {
+      const fixedSegments =
+        isElbow && i === 0
+          ? [{ index: 2, start: points[1], end: points[2] }]
+          : null;
+      arrows.push({
+        ...base,
+        points,
+        startBinding: spec.startBinding,
+        endBinding: spec.endBinding,
+        startArrowhead: arrowStyle.startArrowhead,
+        endArrowhead: arrowStyle.endArrowhead,
+        elbowed: isElbow,
+        ...(isElbow
+          ? {
+              fixedSegments,
+              startIsSpecial: false,
+              endIsSpecial: false,
+            }
+          : {}),
+      });
+    } else {
+      arrows.push({
+        ...base,
+        points,
+        lastCommittedPoint: null,
+        startBinding: spec.startBinding,
+        endBinding: spec.endBinding,
+        startArrowhead: arrowStyle.startArrowhead,
+        endArrowhead: arrowStyle.endArrowhead,
+        elbowed: false,
+      });
+    }
   }
   return { arrows, boundMap };
 }
@@ -345,7 +437,7 @@ function measureText(text, fontSize) {
   };
 }
 
-function makeTextElement(id, text, geom, opts, seq, rng) {
+function makeTextElement(id, text, geom, opts, seq, rng, bindings = "legacy") {
   const style = {
     strokeColor: opts.strokeColor,
     backgroundColor: "transparent",
@@ -354,8 +446,8 @@ function makeTextElement(id, text, geom, opts, seq, rng) {
     roughness: 1,
     roundness: null,
   };
-  return {
-    ...baseFields(id, "text", geom, style, seq, rng, opts.frameId),
+  const el = {
+    ...baseFields(id, "text", geom, style, seq, rng, opts.frameId, bindings),
     text,
     fontSize: opts.fontSize,
     fontFamily: opts.fontFamily,
@@ -366,9 +458,13 @@ function makeTextElement(id, text, geom, opts, seq, rng) {
     autoResize: true,
     lineHeight: LINE_HEIGHT,
   };
+  if (bindings === "new") {
+    return { ...el, baseFontSize: null, labelPosition: null };
+  }
+  return el;
 }
 
-function createBoundText(shape, idx, seq, rng) {
+function createBoundText(shape, idx, seq, rng, bindings = "legacy") {
   const id = makeId("txt", idx + 1, rng);
   const fontSize = shape.height < 64 ? 14 : pick(rng, [14, 15, 16, 18]);
   const lines = shape.height >= 92 && rng() < 0.4 ? 2 : 1;
@@ -391,10 +487,10 @@ function createBoundText(shape, idx, seq, rng) {
     verticalAlign: "middle",
     containerId: shape.id,
     frameId: shape.frameId,
-  }, seq, rng);
+  }, seq, rng, bindings);
 }
 
-function createFreeText(freeIdx, idx, clusters, seq, rng) {
+function createFreeText(freeIdx, idx, clusters, seq, rng, bindings = "legacy") {
   const cluster = clusters[freeIdx % clusters.length];
   const id = makeId("txt", idx + 1, rng);
   const isTitle = freeIdx < clusters.length;
@@ -421,10 +517,10 @@ function createFreeText(freeIdx, idx, clusters, seq, rng) {
     verticalAlign: "top",
     containerId: null,
     frameId: cluster.frameId,
-  }, seq, rng);
+  }, seq, rng, bindings);
 }
 
-function buildTexts(textCount, nodes, clusters, startSeq, rng) {
+function buildTexts(textCount, nodes, clusters, startSeq, rng, bindings = "legacy") {
   const texts = [];
   const textBoundMap = new Map();
   const eligible = nodes.filter((n) => n.el.width >= 110 && n.el.height >= 44);
@@ -432,27 +528,30 @@ function buildTexts(textCount, nodes, clusters, startSeq, rng) {
 
   for (let i = 0; i < boundLimit; i++) {
     const shape = eligible[i].el;
-    const el = createBoundText(shape, i, startSeq + i, rng);
+    const el = createBoundText(shape, i, startSeq + i, rng, bindings);
     texts.push(el);
     textBoundMap.set(shape.id, [{ id: el.id, type: "text" }]);
   }
   for (let i = boundLimit; i < textCount; i++) {
-    texts.push(createFreeText(i - boundLimit, i, clusters, startSeq + i, rng));
+    texts.push(createFreeText(i - boundLimit, i, clusters, startSeq + i, rng, bindings));
   }
   return { texts, textBoundMap };
 }
 
-function buildGroupAssignments(nodes, texts, rng) {
+function buildGroupAssignments(nodes, texts, rng, bindings = "legacy") {
   const groupById = new Map();
-  const groupCount = Math.max(0, Math.floor(nodes.length / 22));
+  const groupCount = Math.max(
+    bindings === "new" && nodes.length >= 2 ? 1 : 0,
+    Math.floor(nodes.length / 22),
+  );
   const textByContainer = new Map();
   for (const t of texts) {
     if (t.containerId) textByContainer.set(t.containerId, t.id);
   }
   let cursor = 0;
   for (let g = 0; g < groupCount; g++) {
-    const size = randInt(rng, 2, 3);
-    if (cursor + size > nodes.length) break;
+    const size = Math.min(nodes.length - cursor, randInt(rng, 2, 3));
+    if (size < 2) break;
     const groupId = makeId("grp", g + 1, rng);
     for (let k = 0; k < size; k++) {
       const shapeId = nodes[cursor++].el.id;
@@ -464,28 +563,47 @@ function buildGroupAssignments(nodes, texts, rng) {
   return groupById;
 }
 
-export function generateFixture(totalElements, seed) {
+export function generateFixture(totalElements, seed, options = {}) {
+  const bindings = options.bindings ?? "legacy";
   const rng = mulberry32(seed);
   const budget = computeBudget(totalElements);
-  const { clusters, frames } = buildClusters(budget.shapes, budget.frames, rng);
-  const { backdrops, nodes } = buildShapes(budget.shapes, clusters, frames.length + 1, rng);
-  const { arrows, boundMap } = buildArrows(budget.arrows, nodes, clusters, frames.length + budget.shapes + 1, rng);
-  const { texts, textBoundMap } = buildTexts(budget.texts, nodes, clusters, frames.length + budget.shapes + budget.arrows + 1, rng);
-  const groupById = buildGroupAssignments(nodes, texts, rng);
+  const { clusters, frames } = buildClusters(budget.shapes, budget.frames, rng, bindings);
+  const { backdrops, nodes } = buildShapes(budget.shapes, clusters, frames.length + 1, rng, bindings);
+  const { arrows, boundMap } = buildArrows(budget.arrows, nodes, clusters, frames.length + budget.shapes + 1, rng, bindings);
+  const { texts, textBoundMap } = buildTexts(budget.texts, nodes, clusters, frames.length + budget.shapes + budget.arrows + 1, rng, bindings);
+  const groupById = buildGroupAssignments(nodes, texts, rng, bindings);
 
-  const rawElements = [
-    ...frames,
-    ...backdrops.map((b) => b.el),
-    ...nodes.map((n) => n.el),
-    ...arrows,
-    ...texts,
-  ];
+  let rawElements;
+  if (bindings === "new") {
+    const boundTextByContainer = new Map();
+    const freeTexts = [];
+    for (const t of texts) {
+      if (t.containerId) boundTextByContainer.set(t.containerId, t);
+      else freeTexts.push(t);
+    }
+    rawElements = [...frames, ...backdrops.map((b) => b.el)];
+    for (const n of nodes) {
+      rawElements.push(n.el);
+      const bt = boundTextByContainer.get(n.el.id);
+      if (bt) rawElements.push(bt);
+    }
+    rawElements.push(...arrows, ...freeTexts);
+  } else {
+    rawElements = [
+      ...frames,
+      ...backdrops.map((b) => b.el),
+      ...nodes.map((n) => n.el),
+      ...arrows,
+      ...texts,
+    ];
+  }
 
-  const elements = rawElements.map((el) => {
+  const elements = rawElements.map((el, idx) => {
     const bound = [...(textBoundMap.get(el.id) || []), ...(boundMap.get(el.id) || [])];
     const groupIds = groupById.get(el.id) || el.groupIds;
-    if (bound.length === 0 && groupIds === el.groupIds) return el;
-    return { ...el, boundElements: bound, groupIds };
+    const withIndex = bindings === "new" ? { ...el, index: makeFractionalIndex(idx) } : el;
+    if (bound.length === 0 && groupIds === el.groupIds) return withIndex;
+    return { ...withIndex, boundElements: bound, groupIds };
   });
 
   return {
@@ -493,16 +611,25 @@ export function generateFixture(totalElements, seed) {
     version: 2,
     source: "excal-bench",
     elements,
-    appState: {
-      gridSize: null,
-      viewBackgroundColor: "#ffffff",
-    },
+    appState:
+      bindings === "new"
+        ? {
+            gridSize: 20,
+            gridStep: 5,
+            gridModeEnabled: false,
+            viewBackgroundColor: "#ffffff",
+            lockedMultiSelections: {},
+          }
+        : {
+            gridSize: null,
+            viewBackgroundColor: "#ffffff",
+          },
     files: {},
   };
 }
 
 function parseArgs(argv) {
-  const args = { elements: 663, seed: 1, out: null, help: false };
+  const args = { elements: 663, seed: 1, out: null, bindings: "legacy", help: false };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === "--help" || flag === "-h") {
@@ -513,6 +640,8 @@ function parseArgs(argv) {
       args.seed = Number(argv[++i]);
     } else if (flag === "--out") {
       args.out = argv[++i];
+    } else if (flag === "--bindings") {
+      args.bindings = argv[++i];
     } else {
       throw new Error(`Unknown argument: ${flag}`);
     }
@@ -523,21 +652,24 @@ function parseArgs(argv) {
   if (!Number.isInteger(args.seed)) {
     throw new Error("--seed must be an integer");
   }
+  if (args.bindings !== "legacy" && args.bindings !== "new") {
+    throw new Error('--bindings must be "legacy" or "new"');
+  }
   return args;
 }
 
 function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
-    console.log("Usage: node bench/gen-fixture.mjs --elements <N> [--seed <S>] [--out <path>]");
+    console.log("Usage: node bench/gen-fixture.mjs --elements <N> [--seed <S>] [--bindings legacy|new] [--out <path>]");
     process.exit(0);
   }
-  const doc = generateFixture(args.elements, args.seed);
+  const doc = generateFixture(args.elements, args.seed, { bindings: args.bindings });
   const json = `${JSON.stringify(doc, null, 2)}\n`;
   if (args.out) {
     mkdirSync(dirname(args.out), { recursive: true });
     writeFileSync(args.out, json, "utf8");
-    console.log(`Generated ${doc.elements.length} elements (seed=${args.seed}) -> ${args.out}`);
+    console.log(`Generated ${doc.elements.length} elements (seed=${args.seed}, bindings=${args.bindings}) -> ${args.out}`);
   } else {
     process.stdout.write(json);
   }

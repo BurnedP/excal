@@ -3,6 +3,11 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     include: ["src/**/*.test.ts"],
+    server: {
+      deps: {
+        inline: [/@excalidraw/],
+      },
+    },
     coverage: {
       provider: "v8",
       include: ["src/state/**/*.ts"],

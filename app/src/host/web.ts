@@ -1,7 +1,9 @@
 import { HostError, type FileDoc, type Host } from "./types";
+import { formatTimestamp } from "../state/close";
 
 const STORAGE_PREFIX = "excal:file:";
 const FIXTURES_PREFIX = "/fixtures/";
+const SCRATCH_PREFIX = "/scratch/";
 
 async function sha256Hex(contents: string): Promise<string> {
   const bytes = new TextEncoder().encode(contents);
@@ -64,6 +66,8 @@ function writeLocalStorageDoc(doc: FileDoc): void {
 export function createWebHost(): Host {
   const memoryStore = new Map<string, FileDoc>();
   const watchers = new Map<string, Set<(doc: FileDoc) => void>>();
+  let lastScratchStamp = "";
+  let scratchSeq = 0;
 
   function getStoredDoc(path: string): FileDoc | null {
     const inMem = memoryStore.get(path);
@@ -212,6 +216,33 @@ export function createWebHost(): Host {
         : path;
       const url = `${base}?file=${encodeURIComponent(queryValue)}`;
       window.open(url, "_blank");
+    },
+
+    async scratchPath(): Promise<string> {
+      const stamp = formatTimestamp(new Date());
+      if (stamp === lastScratchStamp) {
+        scratchSeq += 1;
+        return `${SCRATCH_PREFIX}untitled-${stamp}-${scratchSeq}.excalidraw`;
+      }
+      lastScratchStamp = stamp;
+      scratchSeq = 1;
+      return `${SCRATCH_PREFIX}untitled-${stamp}.excalidraw`;
+    },
+
+    onCloseRequested(handler: () => Promise<void>): () => void {
+      if (
+        typeof window === "undefined" ||
+        typeof window.addEventListener !== "function"
+      ) {
+        return () => {};
+      }
+      const listener = () => {
+        void handler();
+      };
+      window.addEventListener("beforeunload", listener);
+      return () => {
+        window.removeEventListener("beforeunload", listener);
+      };
     },
   };
 }
