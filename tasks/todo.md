@@ -6,7 +6,7 @@ Team: Apollo orchestrates and merges. Neon (Gemini 4 Neon High via agy) takes ro
 
 ## Wave 1 (parallel)
 - [ ] A. Oxreact feasibility on athens (NVIDIA, Wayland): upstream Excalidraw 0.18.1 under `oxreact dev` and `oxreact build`; map native modules, argv, events to JS, multi-window, title. **Opus** (new runtime, 17 days old, unknown failure modes)
-- [ ] B. `crates/excal-core`: open, atomic save, conflict, watcher + tests. **Neon**
+- [x] B. `crates/excal-core`: open, atomic save, conflict, watcher + tests. **Neon**
 - [ ] C. `app/`: frontend, web host, state modules + vitest. **Neon**
 
 ## Wave 2
