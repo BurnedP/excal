@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef, type MutableRefObject } from "react";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { Host } from "../host";
-import { hashElementsVersion, serializeScene } from "../scene";
+import { computeSceneVersion, serializeScene } from "../scene";
 import {
   createAutosaveScheduler,
   type AutosaveScheduler,
 } from "../state/autosave";
+import type { CloseSaveResult } from "../state/close";
 import {
   assignScratchPath,
   saveFailed,
   saveStarted,
   saveSucceeded,
+  shouldAutosave,
   type DocState,
 } from "../state/doc";
 import { isScratchPath, suggestSaveFileName } from "../state/title";
@@ -29,7 +31,7 @@ export function useDocPersistence({
   updateDocState,
 }: UseDocPersistenceParams) {
   const autosaveRef = useRef<AutosaveScheduler | null>(null);
-  const inFlightSaveRef = useRef<Promise<DocState> | null>(null);
+  const inFlightSaveRef = useRef<Promise<CloseSaveResult> | null>(null);
   const scratchPathPromiseRef = useRef<Promise<string | null> | null>(null);
 
   const scheduleAutosave = useCallback(() => {
@@ -50,20 +52,27 @@ export function useDocPersistence({
     async (
       targetPath: string,
       expectedHash: string | null,
-    ): Promise<DocState> => {
+    ): Promise<CloseSaveResult> => {
       const api = apiRef.current;
-      if (!api) return docStateRef.current;
+      if (!api) {
+        return {
+          ok: false,
+          conflict: false,
+          reason: "Editor is not ready",
+          state: docStateRef.current,
+        };
+      }
 
       autosaveRef.current?.cancel();
       const elements = api.getSceneElementsIncludingDeleted();
       const appState = api.getAppState();
       const files = api.getFiles();
-      const sceneVersion = hashElementsVersion(elements);
+      const sceneVersion = computeSceneVersion(elements, appState);
       const serialized = serializeScene(elements, appState, files);
 
       updateDocState((prev) => saveStarted(prev));
 
-      const run = (async (): Promise<DocState> => {
+      const run = (async (): Promise<CloseSaveResult> => {
         try {
           const savedDoc = await host.save(
             targetPath,
@@ -73,12 +82,19 @@ export function useDocPersistence({
           const next = updateDocState((prev) =>
             saveSucceeded(prev, savedDoc, sceneVersion),
           );
-          if (next.status === "dirty" && next.path !== null) {
+          if (shouldAutosave(next)) {
             autosaveRef.current?.schedule();
           }
-          return next;
+          return { ok: true, conflict: false, reason: null, state: next };
         } catch (err) {
-          return updateDocState((prev) => saveFailed(prev, err));
+          const next = updateDocState((prev) => saveFailed(prev, err));
+          const reason = err instanceof Error ? err.message : String(err);
+          return {
+            ok: false,
+            conflict: next.status === "conflict",
+            reason,
+            state: next,
+          };
         }
       })();
 
@@ -97,7 +113,9 @@ export function useDocPersistence({
   const saveConflictCopy = useCallback(
     async (targetPath: string): Promise<void> => {
       const api = apiRef.current;
-      if (!api) return;
+      if (!api) {
+        throw new Error("Editor is not ready");
+      }
       const elements = api.getSceneElementsIncludingDeleted();
       const appState = api.getAppState();
       const files = api.getFiles();
@@ -119,7 +137,7 @@ export function useDocPersistence({
       .scratchPath()
       .then((path) => {
         const next = updateDocState((prev) => assignScratchPath(prev, path));
-        if (next.status === "dirty" && next.path !== null) {
+        if (shouldAutosave(next)) {
           autosaveRef.current?.schedule();
         }
         return next.path;
@@ -129,6 +147,7 @@ export function useDocPersistence({
         updateDocState((prev) => ({
           ...prev,
           error: `Failed to allocate scratch file: ${message}`,
+          errorKind: "Generic",
         }));
         return null;
       })
@@ -158,6 +177,16 @@ export function useDocPersistence({
     await performSave(current.path, current.lastKnownHash);
   }, [docStateRef, handleSaveAs, performSave]);
 
+  const handleSaveHereAgain = useCallback(async () => {
+    const current = docStateRef.current;
+    if (current.status === "saving") return;
+    if (current.path === null) {
+      await handleSaveAs();
+      return;
+    }
+    await performSave(current.path, null);
+  }, [docStateRef, handleSaveAs, performSave]);
+
   const handleRetrySave = useCallback(async () => {
     const current = docStateRef.current;
     if (current.status === "saving" || current.status === "conflict") return;
@@ -171,7 +200,7 @@ export function useDocPersistence({
   useEffect(() => {
     const scheduler = createAutosaveScheduler(() => {
       const current = docStateRef.current;
-      if (current.path !== null && current.status === "dirty") {
+      if (shouldAutosave(current) && current.path !== null) {
         void performSave(current.path, current.lastKnownHash);
       }
     });
@@ -191,6 +220,7 @@ export function useDocPersistence({
     saveConflictCopy,
     handleSave,
     handleSaveAs,
+    handleSaveHereAgain,
     handleRetrySave,
   };
 }

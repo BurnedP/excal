@@ -15,11 +15,13 @@ export function App() {
     handleExcalidrawChange,
     handleSave,
     handleSaveAs,
+    handleSaveHereAgain,
     handleOpenWindow,
     handleNewWindow,
     handleLoadFromDisk,
     handleKeepMine,
     handleRetry,
+    handleDiscardAndClose,
   } = useExcalDoc();
 
   useShortcuts({
@@ -34,9 +36,13 @@ export function App() {
       <StatusBar
         status={docState.status}
         error={activeError}
+        errorKind={docState.errorKind}
         onLoadFromDisk={handleLoadFromDisk}
         onKeepMine={handleKeepMine}
         onRetry={handleRetry}
+        onSaveHereAgain={() => void handleSaveHereAgain()}
+        onSaveAs={() => void handleSaveAs()}
+        onDiscardAndClose={handleDiscardAndClose}
       />
       <div className="excal-canvas">
         {booted && initialData !== null && (

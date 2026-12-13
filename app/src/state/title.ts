@@ -13,14 +13,14 @@ function basenamePosix(path: string): string {
   return slashIndex === -1 ? trimmed : trimmed.slice(slashIndex + 1);
 }
 
+const SCRATCH_PATH_PATTERN = /(?:^|\/excal)\/scratch\/untitled-[^/]+$/;
+
 export function isScratchPath(path: string | null): boolean {
   if (path === null || path.length === 0) {
     return false;
   }
   const normalized = path.replace(/\\/g, "/");
-  return (
-    normalized.includes("/excal/scratch/") || normalized.includes("/scratch/")
-  );
+  return SCRATCH_PATH_PATTERN.test(normalized);
 }
 
 export function windowTitle(path: string | null, dirty: boolean): string {

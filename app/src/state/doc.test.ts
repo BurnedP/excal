@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { HostError, type FileDoc } from "../host/types";
 import {
+  activeError,
   assignScratchPath,
+  bootFailed,
+  closeSaveFailed,
   createInitialDocState,
   edited,
   externalChange,
@@ -9,9 +12,12 @@ import {
   keepMine,
   loaded,
   loadFromDisk,
+  resolveExternalReload,
+  retryTarget,
   saveFailed,
   saveStarted,
   saveSucceeded,
+  shouldAutosave,
   syncSceneVersion,
 } from "./doc";
 
@@ -36,6 +42,9 @@ describe("doc state machine", () => {
       status: "clean",
       pendingDiskDoc: null,
       error: null,
+      errorKind: null,
+      bootError: null,
+      failedInitialPath: null,
     });
     expect(isDocDirty(state)).toBe(false);
   });
@@ -51,6 +60,9 @@ describe("doc state machine", () => {
       status: "clean",
       pendingDiskDoc: null,
       error: null,
+      errorKind: null,
+      bootError: null,
+      failedInitialPath: null,
     });
   });
 
@@ -241,5 +253,183 @@ describe("doc state machine", () => {
       "/scratch/untitled-20261213-160501.excalidraw",
     );
     expect(s2).toBe(s1);
+  });
+
+  // #5: Save as during conflict resolves conflict for the new path; keepMine preserves state.path
+  it("resolves conflict when saveSucceeded targets a different path (Save as)", () => {
+    const dirty = edited(loaded(makeDoc({ path: "/old.excalidraw", hash: "h1" }), 1), 2);
+    const extDoc = makeDoc({ path: "/old.excalidraw", hash: "h-ext" });
+    const { state: conflicted } = externalChange(dirty, extDoc);
+    expect(conflicted.status).toBe("conflict");
+
+    const savedNew = makeDoc({ path: "/new.excalidraw", hash: "h-new" });
+    const resolvedClean = saveSucceeded(conflicted, savedNew, 2);
+    expect(resolvedClean.path).toBe("/new.excalidraw");
+    expect(resolvedClean.lastKnownHash).toBe("h-new");
+    expect(resolvedClean.status).toBe("clean");
+    expect(resolvedClean.pendingDiskDoc).toBeNull();
+
+    const editedAgain = edited(conflicted, 3);
+    const resolvedDirty = saveSucceeded(editedAgain, savedNew, 2);
+    expect(resolvedDirty.path).toBe("/new.excalidraw");
+    expect(resolvedDirty.status).toBe("dirty");
+    expect(resolvedDirty.pendingDiskDoc).toBeNull();
+  });
+
+  it("keepMine never changes state.path", () => {
+    const dirty = edited(loaded(makeDoc({ path: "/current.excalidraw", hash: "h1" }), 1), 2);
+    const otherPathDisk = makeDoc({ path: "/other.excalidraw", hash: "h-disk" });
+    const { state: conflicted } = externalChange(dirty, otherPathDisk);
+
+    const kept = keepMine(conflicted, otherPathDisk);
+    expect(kept.path).toBe("/current.excalidraw");
+    expect(kept.lastKnownHash).toBe("h-disk");
+    expect(kept.status).toBe("dirty");
+    expect(kept.pendingDiskDoc).toBeNull();
+  });
+
+  // #9: Ignored watch event (hash === lastKnownHash) while in conflict clears pending and returns dirty
+  it("clears conflict and returns dirty when disk reverts to lastKnownHash", () => {
+    const dirty = edited(loaded(makeDoc({ hash: "h1" }), 1), 2);
+    const { state: conflicted } = externalChange(dirty, makeDoc({ hash: "h-ext" }));
+    expect(conflicted.status).toBe("conflict");
+    expect(conflicted.pendingDiskDoc?.hash).toBe("h-ext");
+
+    const reverted = externalChange(conflicted, makeDoc({ hash: "h1", mtimeMs: 5000 }));
+    expect(reverted.action).toBe("ignore");
+    expect(reverted.state.status).toBe("dirty");
+    expect(reverted.state.pendingDiskDoc).toBeNull();
+    expect(reverted.state.error).toBeNull();
+  });
+
+  // #6: NotFound save error sets friendly message and pauses autosave
+  it("handles saveFailed with HostError NotFound by setting moved/deleted message and pausing autosave", () => {
+    const s0 = saveStarted(edited(loaded(makeDoc({ hash: "h1" }), 1), 2));
+    const s1 = saveFailed(s0, new HostError("NotFound", "file gone"));
+    expect(s1.status).toBe("dirty");
+    expect(s1.error).toBe("This file was moved or deleted.");
+    expect(s1.errorKind).toBe("NotFound");
+    expect(shouldAutosave(s1)).toBe(false);
+
+    // Further edits while NotFound keep autosave paused until user picks an action
+    const s2 = edited(s1, 3);
+    expect(s2.errorKind).toBe("NotFound");
+    expect(shouldAutosave(s2)).toBe(false);
+
+    // Duck-typed NotFound error works too
+    const s3 = saveFailed(s0, { kind: "NotFound", message: "missing" });
+    expect(s3.error).toBe("This file was moved or deleted.");
+    expect(s3.errorKind).toBe("NotFound");
+    expect(shouldAutosave(s3)).toBe(false);
+
+    // Starting a new save clears NotFound state
+    const s4 = saveStarted(s1);
+    expect(s4.error).toBeNull();
+    expect(s4.errorKind).toBeNull();
+  });
+
+  // #4: Disk-watch reload parses before adopting new hash; parse failure moves to conflict without adopting hash
+  it("parses before adopting hash in resolveExternalReload and enters conflict on parse failure", () => {
+    const clean = loaded(makeDoc({ hash: "h1" }), 5);
+    const corruptDisk = makeDoc({
+      hash: "h-corrupt",
+      contents: "{bad json",
+      mtimeMs: 2000,
+    });
+
+    const failed = resolveExternalReload(clean, corruptDisk, () => {
+      throw new HostError("Invalid", "Invalid Excalidraw JSON");
+    });
+    expect(failed.action).toBe("prompt");
+    expect(failed.state.status).toBe("conflict");
+    expect(failed.state.lastKnownHash).toBe("h1");
+    expect(failed.state.pendingDiskDoc).toEqual(corruptDisk);
+    expect(failed.state.error).toContain("Failed to reload");
+    expect(failed.state.error).toContain("Invalid Excalidraw JSON");
+
+    const goodDisk = makeDoc({ hash: "h2", mtimeMs: 3000 });
+    const applied = resolveExternalReload(clean, goodDisk, () => ({
+      sceneVersion: 99,
+      payload: "parsed",
+    }));
+    expect(applied.action).toBe("apply");
+    expect(applied.state.status).toBe("clean");
+    expect(applied.state.lastKnownHash).toBe("h2");
+    expect(applied.state.savedSceneVersion).toBe(99);
+    expect(applied.state.currentSceneVersion).toBe(99);
+    if (applied.action === "apply") {
+      expect(applied.parsed.payload).toBe("parsed");
+    }
+
+    // Ignored own write does not invoke parse
+    const ignored = resolveExternalReload(clean, makeDoc({ hash: "h1" }), () => {
+      throw new Error("should not parse ignored event");
+    });
+    expect(ignored.action).toBe("ignore");
+    expect(ignored.state).toBe(clean);
+
+    // Dirty doc prompts without invoking parse
+    const dirty = edited(clean, 6);
+    const prompted = resolveExternalReload(dirty, goodDisk, () => {
+      throw new Error("should not parse dirty prompt");
+    });
+    expect(prompted.action).toBe("prompt");
+    expect(prompted.state.status).toBe("conflict");
+    expect(prompted.state.pendingDiskDoc).toEqual(goodDisk);
+  });
+
+  // #8: bootError and failedInitialPath clear as soon as doc is loaded or scratch path assigned
+  it("clears bootError and failedInitialPath when a doc loads or scratch path is assigned", () => {
+    const initPathFailed = bootFailed(
+      createInitialDocState(0),
+      null,
+      "argv unreadable",
+    );
+    expect(initPathFailed.bootError).toBe(
+      "Failed to read initial path: argv unreadable",
+    );
+    expect(initPathFailed.failedInitialPath).toBeNull();
+    expect(retryTarget(initPathFailed)).toEqual({ kind: "retrySave" });
+
+    const s0 = bootFailed(
+      createInitialDocState(0),
+      "/missing/start.excalidraw",
+      new HostError("NotFound", "missing"),
+    );
+    expect(s0.bootError).toContain("/missing/start.excalidraw");
+    expect(s0.failedInitialPath).toBe("/missing/start.excalidraw");
+    expect(activeError(s0)).toBe(s0.bootError);
+    expect(retryTarget(s0)).toEqual({
+      kind: "reloadInitial",
+      path: "/missing/start.excalidraw",
+    });
+
+    // User draws -> scratch path assigned -> bootError & failedInitialPath cleared
+    const editedState = edited(s0, 1);
+    const withScratch = assignScratchPath(
+      editedState,
+      "/home/u/.local/share/excal/scratch/untitled-20261213-160500-1-a1b2.excalidraw",
+    );
+    expect(withScratch.bootError).toBeNull();
+    expect(withScratch.failedInitialPath).toBeNull();
+
+    // Subsequent save failure retries saving, never reloads /missing/start.excalidraw
+    const afterSaveFail = saveFailed(
+      saveStarted(withScratch),
+      new HostError("Io", "disk full"),
+    );
+    expect(activeError(afterSaveFail)).toBe("disk full");
+    expect(retryTarget(afterSaveFail)).toEqual({ kind: "retrySave" });
+
+    // Loading a document also clears bootError and failedInitialPath
+    const afterLoad = loaded(makeDoc({ hash: "h1" }), 2);
+    expect(afterLoad.bootError).toBeNull();
+    expect(afterLoad.failedInitialPath).toBeNull();
+    expect(retryTarget(afterLoad)).toEqual({ kind: "retrySave" });
+
+    // closeSaveFailed sets the close bar state
+    const closeFailed = closeSaveFailed(withScratch, "disk full");
+    expect(closeFailed.error).toBe("Couldn't save: disk full");
+    expect(closeFailed.errorKind).toBe("CloseFailed");
   });
 });

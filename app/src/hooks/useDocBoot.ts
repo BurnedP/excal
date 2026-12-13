@@ -9,7 +9,12 @@ import {
   parseExcalidrawScene,
   type ParsedScene,
 } from "../scene";
-import { createInitialDocState, loaded, type DocState } from "../state/doc";
+import {
+  bootFailed,
+  createInitialDocState,
+  loaded,
+  type DocState,
+} from "../state/doc";
 import type { ThemeMode } from "../theme";
 
 function makeEmptyInitialData(theme: ThemeMode): ExcalidrawInitialDataState {
@@ -38,16 +43,10 @@ export function useDocBoot({
   const [booted, setBooted] = useState(false);
   const [initialData, setInitialData] =
     useState<ExcalidrawInitialDataState | null>(null);
-  const [bootError, setBootError] = useState<string | null>(null);
-  const [failedInitialPath, setFailedInitialPath] = useState<string | null>(
-    null,
-  );
 
   const loadInitialPath = useCallback(
     async (pathToOpen: string | null) => {
       if (pathToOpen === null) {
-        setBootError(null);
-        setFailedInitialPath(null);
         setInitialData(makeEmptyInitialData(themeRef.current));
         updateDocState(() => createInitialDocState(EMPTY_SCENE_VERSION));
         setBooted(true);
@@ -57,8 +56,6 @@ export function useDocBoot({
       try {
         const doc = await host.open(pathToOpen);
         const parsed = parseExcalidrawScene(doc.contents, themeRef.current);
-        setBootError(null);
-        setFailedInitialPath(null);
         updateDocState(() => loaded(doc, parsed.sceneVersion));
 
         if (apiRef.current) {
@@ -75,9 +72,7 @@ export function useDocBoot({
           });
         }
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        setBootError(`Failed to open ${pathToOpen}: ${message}`);
-        setFailedInitialPath(pathToOpen);
+        updateDocState((prev) => bootFailed(prev, pathToOpen, err));
         if (!apiRef.current) {
           setInitialData(makeEmptyInitialData(themeRef.current));
         }
@@ -98,21 +93,18 @@ export function useDocBoot({
       })
       .catch((err) => {
         if (!active) return;
-        const message = err instanceof Error ? err.message : String(err);
-        setBootError(`Failed to read initial path: ${message}`);
+        updateDocState((prev) => bootFailed(prev, null, err));
         setInitialData(makeEmptyInitialData(themeRef.current));
         setBooted(true);
       });
     return () => {
       active = false;
     };
-  }, [host, loadInitialPath, themeRef]);
+  }, [host, loadInitialPath, themeRef, updateDocState]);
 
   return {
     booted,
     initialData,
-    bootError,
-    failedInitialPath,
     loadInitialPath,
   };
 }

@@ -1,6 +1,7 @@
-import { HostError, type FileDoc } from "../host/types";
+import { HostError, type FileDoc, type HostErrorKind } from "../host/types";
 
 export type DocStatus = "clean" | "dirty" | "saving" | "conflict";
+export type DocErrorKind = "NotFound" | "CloseFailed" | "Generic";
 
 export interface DocState {
   readonly path: string | null;
@@ -10,6 +11,9 @@ export interface DocState {
   readonly status: DocStatus;
   readonly pendingDiskDoc: FileDoc | null;
   readonly error: string | null;
+  readonly errorKind: DocErrorKind | null;
+  readonly bootError: string | null;
+  readonly failedInitialPath: string | null;
 }
 
 export type ExternalChangeAction = "apply" | "ignore" | "prompt";
@@ -17,6 +21,34 @@ export type ExternalChangeAction = "apply" | "ignore" | "prompt";
 export interface ExternalChangeResult {
   readonly state: DocState;
   readonly action: ExternalChangeAction;
+}
+
+export type ExternalReloadResult<T> =
+  | { readonly action: "ignore"; readonly state: DocState }
+  | { readonly action: "prompt"; readonly state: DocState }
+  | { readonly action: "apply"; readonly state: DocState; readonly parsed: T };
+
+export type RetryTarget =
+  | { readonly kind: "reloadInitial"; readonly path: string }
+  | { readonly kind: "retrySave" };
+
+function formatError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isHostErrorWithKind<K extends HostErrorKind>(
+  error: unknown,
+  kind: K,
+): error is { kind: K; disk?: FileDoc; message: string } {
+  if (error instanceof HostError) {
+    return error.kind === kind;
+  }
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "kind" in error &&
+    (error as { kind: unknown }).kind === kind
+  );
 }
 
 export function createInitialDocState(sceneVersion = 0): DocState {
@@ -28,6 +60,9 @@ export function createInitialDocState(sceneVersion = 0): DocState {
     status: "clean",
     pendingDiskDoc: null,
     error: null,
+    errorKind: null,
+    bootError: null,
+    failedInitialPath: null,
   };
 }
 
@@ -40,6 +75,26 @@ export function loaded(doc: FileDoc, sceneVersion = 0): DocState {
     status: "clean",
     pendingDiskDoc: null,
     error: null,
+    errorKind: null,
+    bootError: null,
+    failedInitialPath: null,
+  };
+}
+
+export function bootFailed(
+  state: DocState,
+  failedPath: string | null,
+  error: unknown,
+): DocState {
+  const detail = formatError(error);
+  const bootError =
+    failedPath !== null
+      ? `Failed to open ${failedPath}: ${detail}`
+      : `Failed to read initial path: ${detail}`;
+  return {
+    ...state,
+    bootError,
+    failedInitialPath: failedPath,
   };
 }
 
@@ -78,6 +133,9 @@ export function saveStarted(state: DocState): DocState {
     ...state,
     status: "saving",
     error: null,
+    errorKind: null,
+    bootError: null,
+    failedInitialPath: null,
   };
 }
 
@@ -86,17 +144,22 @@ export function saveSucceeded(
   doc: FileDoc,
   sceneVersion: number,
 ): DocState {
-  if (
+  const samePathConflict =
     state.status === "conflict" &&
     state.pendingDiskDoc !== null &&
-    state.pendingDiskDoc.hash !== doc.hash
-  ) {
+    state.pendingDiskDoc.path === doc.path &&
+    state.pendingDiskDoc.hash !== doc.hash;
+
+  if (samePathConflict) {
     return {
       ...state,
       path: doc.path,
       lastKnownHash: doc.hash,
       savedSceneVersion: sceneVersion,
       error: null,
+      errorKind: null,
+      bootError: null,
+      failedInitialPath: null,
     };
   }
 
@@ -109,40 +172,45 @@ export function saveSucceeded(
     status: hasNewerEdits ? "dirty" : "clean",
     pendingDiskDoc: null,
     error: null,
+    errorKind: null,
+    bootError: null,
+    failedInitialPath: null,
   };
 }
 
-function isConflictHostError(
-  error: unknown,
-): error is { kind: "Conflict"; disk?: FileDoc; message: string } {
-  if (error instanceof HostError) {
-    return error.kind === "Conflict";
-  }
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "kind" in error &&
-    (error as { kind: unknown }).kind === "Conflict"
-  );
-}
-
 export function saveFailed(state: DocState, error: unknown): DocState {
-  if (isConflictHostError(error)) {
+  if (isHostErrorWithKind(error, "Conflict")) {
     return {
       ...state,
       status: "conflict",
       pendingDiskDoc: error.disk ?? state.pendingDiskDoc,
       error: null,
+      errorKind: null,
     };
   }
 
-  const message =
-    error instanceof Error ? error.message : String(error);
+  if (isHostErrorWithKind(error, "NotFound")) {
+    return {
+      ...state,
+      status: "dirty",
+      error: "This file was moved or deleted.",
+      errorKind: "NotFound",
+    };
+  }
 
   return {
     ...state,
     status: "dirty",
-    error: message,
+    error: formatError(error),
+    errorKind: "Generic",
+  };
+}
+
+export function closeSaveFailed(state: DocState, reason: string): DocState {
+  return {
+    ...state,
+    error: `Couldn't save: ${reason}`,
+    errorKind: "CloseFailed",
   };
 }
 
@@ -151,6 +219,18 @@ export function externalChange(
   doc: FileDoc,
 ): ExternalChangeResult {
   if (state.lastKnownHash !== null && doc.hash === state.lastKnownHash) {
+    if (state.status === "conflict") {
+      return {
+        state: {
+          ...state,
+          status: "dirty",
+          pendingDiskDoc: null,
+          error: null,
+          errorKind: null,
+        },
+        action: "ignore",
+      };
+    }
     return { state, action: "ignore" };
   }
 
@@ -162,6 +242,7 @@ export function externalChange(
         lastKnownHash: doc.hash,
         pendingDiskDoc: null,
         error: null,
+        errorKind: null,
       },
       action: "apply",
     };
@@ -177,14 +258,58 @@ export function externalChange(
   };
 }
 
+export function reloadFailed(
+  state: DocState,
+  diskDoc: FileDoc,
+  error: unknown,
+): DocState {
+  return {
+    ...state,
+    status: "conflict",
+    pendingDiskDoc: diskDoc,
+    error: `Failed to reload ${diskDoc.path}: ${formatError(error)}`,
+    errorKind: "Generic",
+  };
+}
+
+export function resolveExternalReload<
+  T extends { readonly sceneVersion: number },
+>(
+  state: DocState,
+  diskDoc: FileDoc,
+  parse: (contents: string) => T,
+): ExternalReloadResult<T> {
+  const result = externalChange(state, diskDoc);
+  if (result.action === "ignore") {
+    return { action: "ignore", state: result.state };
+  }
+  if (result.action === "prompt") {
+    return { action: "prompt", state: result.state };
+  }
+
+  try {
+    const parsed = parse(diskDoc.contents);
+    return {
+      action: "apply",
+      state: syncSceneVersion(result.state, parsed.sceneVersion),
+      parsed,
+    };
+  } catch (err) {
+    return {
+      action: "prompt",
+      state: reloadFailed(state, diskDoc, err),
+    };
+  }
+}
+
 export function keepMine(state: DocState, diskDoc: FileDoc): DocState {
   return {
     ...state,
-    path: diskDoc.path,
     lastKnownHash: diskDoc.hash,
     status: "dirty",
     pendingDiskDoc: null,
     error: null,
+    errorKind: null,
   };
 }
 
@@ -202,6 +327,9 @@ export function loadFromDisk(
     status: "clean",
     pendingDiskDoc: null,
     error: null,
+    errorKind: null,
+    bootError: null,
+    failedInitialPath: null,
   };
 }
 
@@ -215,9 +343,34 @@ export function assignScratchPath(
   return {
     ...state,
     path: scratchPath,
+    bootError: null,
+    failedInitialPath: null,
   };
 }
 
 export function isDocDirty(state: DocState): boolean {
   return state.status !== "clean";
+}
+
+export function shouldAutosave(state: DocState): boolean {
+  return (
+    state.path !== null &&
+    state.status === "dirty" &&
+    state.errorKind !== "NotFound"
+  );
+}
+
+export function activeError(state: DocState): string | null {
+  return state.error ?? state.bootError;
+}
+
+export function retryTarget(state: DocState): RetryTarget {
+  if (
+    state.error === null &&
+    state.bootError !== null &&
+    state.failedInitialPath !== null
+  ) {
+    return { kind: "reloadInitial", path: state.failedInitialPath };
+  }
+  return { kind: "retrySave" };
 }

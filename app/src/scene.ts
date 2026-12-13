@@ -8,6 +8,10 @@ import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import type { RestoredDataState } from "@excalidraw/excalidraw/data/restore";
 import type { AppState, BinaryFiles } from "@excalidraw/excalidraw/types";
 import { HostError } from "./host/types";
+import {
+  combineSceneVersion,
+  type PersistedAppStateFields,
+} from "./state/sceneVersion";
 import type { ThemeMode } from "./theme";
 
 export interface ParsedScene {
@@ -15,7 +19,14 @@ export interface ParsedScene {
   readonly sceneVersion: number;
 }
 
-export const EMPTY_SCENE_VERSION = hashElementsVersion([]);
+export function computeSceneVersion(
+  elements: readonly ExcalidrawElement[],
+  appState?: PersistedAppStateFields | null,
+): number {
+  return combineSceneVersion(hashElementsVersion(elements), appState);
+}
+
+export const EMPTY_SCENE_VERSION = computeSceneVersion([], null);
 
 export function parseExcalidrawScene(
   contents: string,
@@ -65,7 +76,7 @@ export function parseExcalidrawScene(
 
   return {
     restored,
-    sceneVersion: hashElementsVersion(restored.elements),
+    sceneVersion: computeSceneVersion(restored.elements, restored.appState),
   };
 }
 
