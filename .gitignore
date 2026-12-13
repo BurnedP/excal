@@ -1,0 +1,8 @@
+node_modules/
+dist/
+target/
+*.log
+.vite/
+bench/results/*.raw
+.DS_Store
+bench/fixtures/private/

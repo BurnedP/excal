@@ -1,0 +1,106 @@
+# excal
+
+A native desktop app for `.excalidraw` files. One window per file. The app saves to the file you opened, and the canvas reloads when another program (an AI agent, git, an editor) rewrites that file. The editor is upstream `@excalidraw/excalidraw`, unmodified, so drawing behaves like excalidraw.com.
+
+Status: private, pre-alpha. It will become open source (MIT). Commit nothing that you could not publish.
+
+## Layout
+
+```
+app/                 React + Vite frontend. Upstream Excalidraw + our shell. Shared by every host.
+  src/host/types.ts  THE HOST CONTRACT (see below). Every host implements it.
+  src/host/web.ts    Dev/test host that runs in a normal browser (no native APIs).
+crates/excal-core/   Rust library: open, atomic save, conflict check, file watch. No GUI deps.
+hosts/oxreact/       Runs app/ on Oxreact (V8 + wgpu/Vello, no WebView). Primary candidate.
+hosts/tauri/         Runs app/ on Tauri 2 (system WebKitGTK). Fallback candidate.
+bench/               Bake-off scripts and results. fixtures/private/ is gitignored (real client diagrams).
+desktop/             .desktop file, MIME type, install script.
+docs/                Design notes.
+tasks/               todo.md (plan), lessons.md, architecture-log.md.
+```
+
+## Pinned versions
+
+- `@excalidraw/excalidraw` **0.18.1** exactly (the version Oxreact tests against). React 19.
+- Rust stable (system cargo 1.99). Edition 2021.
+- Tauri 2.x, `@oxreact/cli` 0.6.x.
+
+## The host contract (app/src/host/types.ts)
+
+```ts
+export interface FileDoc {
+  path: string;      // absolute path
+  contents: string;  // raw file text
+  hash: string;      // lowercase hex sha256 of contents (UTF-8 bytes)
+  mtimeMs: number;
+}
+
+export type HostErrorKind = "NotFound" | "Invalid" | "Conflict" | "Io";
+export class HostError extends Error {
+  kind: HostErrorKind;
+  disk?: FileDoc;    // set when kind === "Conflict": what is on disk now
+}
+
+export interface Host {
+  readonly name: "oxreact" | "tauri" | "web";
+  initialPath(): Promise<string | null>;              // file given on the command line, absolute
+  open(path: string): Promise<FileDoc>;               // throws HostError
+  save(path: string, contents: string, expectedHash: string | null): Promise<FileDoc>;
+      // expectedHash = hash we last loaded/saved. If disk hash differs -> HostError Conflict (with disk).
+      // null = no check (new file / save as / user chose "keep mine").
+  watch(path: string, onChange: (doc: FileDoc) => void): Promise<() => void>;
+      // fires after the file content changes on disk (debounced ~150 ms), including atomic
+      // replace (write temp + rename), which is how Claude, git and most editors write.
+  pickOpenPath(): Promise<string | null>;
+  pickSavePath(suggestedName: string): Promise<string | null>;
+  setTitle(title: string): void;
+  openWindow(path: string | null): Promise<void>;     // new independent window for path (or empty)
+}
+```
+
+## The Rust core contract (crates/excal-core)
+
+```rust
+pub struct FileDoc { pub path: PathBuf, pub contents: String, pub hash: String, pub mtime_ms: u64 }
+
+pub enum CoreError {            // thiserror; serde::Serialize as { kind, message, disk? }
+    NotFound(PathBuf),
+    Invalid(String),            // not JSON, or JSON whose "type" != "excalidraw"
+    Conflict { disk: FileDoc }, // expected_hash given and disk differs
+    Io(std::io::Error),
+}
+
+pub fn open(path: &Path) -> Result<FileDoc, CoreError>;
+pub fn save(path: &Path, contents: &str, expected_hash: Option<&str>) -> Result<FileDoc, CoreError>;
+pub fn hash(contents: &str) -> String;
+pub struct Watcher { /* drop = stop */ }
+pub fn watch(path: &Path, on_change: impl Fn(FileDoc) + Send + 'static) -> Result<Watcher, CoreError>;
+```
+
+Rules for `save`: validate `contents` parses as Excalidraw JSON, write to a temp file in the same directory, fsync, rename over the target, fsync the directory. Keep the original file's permissions. Never leave a temp file behind on error. A crash at any point leaves either the old file or the new one, never a partial one.
+
+Rules for `watch`: watch the parent directory and filter by file name (an atomic rename replaces the inode, so watching the file itself goes deaf after the first external save). Debounce ~150 ms. Emit only when the content hash differs from the last emitted/opened hash. Ignore unparseable intermediate states (retry once after the debounce, then skip).
+
+## Frontend behaviour (app/)
+
+- Start: `initialPath()`. Load it, or show an empty canvas titled `Untitled · excal`.
+- Title: `name.excalidraw · excal`, with a leading `● ` while there are unsaved changes.
+- Ctrl+S saves now. Autosave 1.5 s after the last change when the doc has a path and is dirty.
+- Ctrl+Shift+S save as. Ctrl+O and Ctrl+N open a NEW window (`openWindow`); a window holds one file for its whole life.
+- External change, doc clean: apply the new scene, keep the user's scroll and zoom.
+- External change or save conflict, doc dirty: show a bar with two actions. "Load from disk" (drop my edits) or "Keep mine" (next save overwrites, expectedHash = disk hash).
+- Ignore watch events whose hash equals the hash we just saved (our own write).
+- Serialize with Excalidraw's `serializeAsJSON(elements, appState, files, "local")`. Load with `restore`/`loadFromBlob` helpers so old files migrate the way excalidraw.com migrates them.
+- Fully offline: self-host the Excalidraw fonts (`window.EXCALIDRAW_ASSET_PATH`). No network requests at runtime.
+- Keep the state logic (dirty tracking, conflict state machine, title) in plain TS modules with unit tests, separate from React components.
+
+## Engineering rules
+
+- Immutability: build new objects, do not mutate shared state.
+- Files 200 to 400 lines, 800 max. Functions under 50 lines.
+- Handle every error explicitly. A save failure must be visible to the user, never swallowed.
+- Tests: `cargo test -p excal-core`, `npm test` in app/ (vitest). New logic comes with tests.
+- No secrets, no real client diagrams in git. Use synthetic fixtures (`bench/gen-fixture`).
+- Conventional commits: `feat:`, `fix:`, `test:`, `chore:`, `docs:`, `perf:`.
+- Do not touch directories outside your task's scope. Several agents work in parallel.
+- Write docs in plain, direct English. No em-dashes.
