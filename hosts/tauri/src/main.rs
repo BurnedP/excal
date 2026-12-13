@@ -1,0 +1,64 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod commands;
+mod paths;
+mod state;
+
+use std::time::Instant;
+
+use tauri::WindowEvent;
+
+use crate::paths::parse_initial_path;
+use crate::state::AppState;
+
+fn is_debug_enabled() -> bool {
+    std::env::var_os("EXCAL_DEBUG")
+        .is_some_and(|val| !val.is_empty() && val != "0")
+}
+
+fn main() {
+    let started_at = Instant::now();
+
+    // WebKitGTK's DMA-BUF renderer often produces a blank window on NVIDIA
+    // proprietary drivers under Wayland. Disable it unless the caller
+    // explicitly chose a value.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+
+    let debug = is_debug_enabled();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let initial = parse_initial_path(std::env::args_os(), &cwd);
+    let app_state = AppState::new(initial, started_at, debug);
+    app_state.debug_log(&format!(
+        "startup pid={} initial_path={:?}",
+        std::process::id(),
+        app_state.initial_path
+    ));
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(app_state)
+        .invoke_handler(tauri::generate_handler![
+            commands::initial_path,
+            commands::open,
+            commands::save,
+            commands::watch,
+            commands::unwatch,
+            commands::pick_open_path,
+            commands::pick_save_path,
+            commands::set_title,
+            commands::open_window,
+            commands::scratch_path,
+            commands::close_ready,
+            commands::debug_mark,
+        ])
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                commands::handle_close_requested(window, api);
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running excal tauri host");
+}
