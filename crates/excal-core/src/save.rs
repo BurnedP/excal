@@ -1,6 +1,6 @@
 use std::fs::{self, File, Permissions};
 use std::io::{ErrorKind, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tempfile::NamedTempFile;
 
@@ -14,18 +14,28 @@ pub fn save(
 ) -> Result<FileDoc, CoreError> {
     validate_excalidraw(contents)?;
 
-    let parent = resolve_parent(path)?;
-    let existing_perms = inspect_existing(path, expected_hash)?;
+    let target = resolve_save_target(path)?;
+    let parent = resolve_parent(&target)?;
+    let existing_perms = inspect_existing(&target, path, expected_hash)?;
 
-    write_atomic(parent, path, contents, existing_perms)?;
+    write_atomic(parent, &target, contents, existing_perms)?;
 
-    let meta = fs::metadata(path)?;
+    let meta = fs::metadata(&target)?;
     Ok(FileDoc {
         path: path.to_path_buf(),
         contents: contents.to_owned(),
         hash: hash(contents),
         mtime_ms: mtime_ms_from_metadata(&meta),
     })
+}
+
+fn resolve_save_target(path: &Path) -> Result<PathBuf, CoreError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Ok(fs::canonicalize(path)?),
+        Ok(_) => Ok(path.to_path_buf()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(path.to_path_buf()),
+        Err(err) => Err(CoreError::Io(err)),
+    }
 }
 
 fn resolve_parent(path: &Path) -> Result<&Path, CoreError> {
@@ -40,18 +50,19 @@ fn resolve_parent(path: &Path) -> Result<&Path, CoreError> {
 }
 
 fn inspect_existing(
-    path: &Path,
+    target: &Path,
+    caller_path: &Path,
     expected_hash: Option<&str>,
 ) -> Result<Option<Permissions>, CoreError> {
     let Some(expected) = expected_hash else {
-        return match fs::metadata(path) {
+        return match fs::metadata(target) {
             Ok(meta) => Ok(Some(meta.permissions())),
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
             Err(err) => Err(CoreError::Io(err)),
         };
     };
 
-    let mut file = match File::open(path) {
+    let mut file = match File::open(target) {
         Ok(file) => file,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(CoreError::Io(err)),
@@ -68,7 +79,7 @@ fn inspect_existing(
     if disk_hash != expected {
         return Err(CoreError::Conflict {
             disk: FileDoc {
-                path: path.to_path_buf(),
+                path: caller_path.to_path_buf(),
                 contents: disk_contents,
                 hash: disk_hash,
                 mtime_ms: mtime_ms_from_metadata(&meta),
@@ -87,7 +98,7 @@ fn write_atomic(
 ) -> Result<(), CoreError> {
     let mut tmp = NamedTempFile::new_in(parent)?;
     tmp.write_all(contents.as_bytes())?;
-    if let Some(perms) = permissions {
+    if let Some(perms) = permissions.or_else(default_new_file_permissions) {
         tmp.as_file().set_permissions(perms)?;
     }
     tmp.as_file().sync_all()?;
@@ -99,6 +110,17 @@ fn write_atomic(
 
     sync_dir(parent)?;
     Ok(())
+}
+
+#[cfg(unix)]
+fn default_new_file_permissions() -> Option<Permissions> {
+    use std::os::unix::fs::PermissionsExt;
+    Some(Permissions::from_mode(0o644))
+}
+
+#[cfg(not(unix))]
+fn default_new_file_permissions() -> Option<Permissions> {
+    None
 }
 
 #[cfg(unix)]

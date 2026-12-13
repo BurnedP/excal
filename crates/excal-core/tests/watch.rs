@@ -265,3 +265,47 @@ fn watch_missing_parent_returns_not_found() {
     let err = watch(&path, |_| {}).err().expect("expected error");
     assert!(matches!(err, excal_core::CoreError::NotFound(_)));
 }
+
+#[cfg(unix)]
+#[test]
+fn watch_through_symlink_fires_on_atomic_target_rewrite() {
+    use std::os::unix::fs::symlink;
+
+    let target_dir = tempdir().expect("target tempdir");
+    let link_dir = tempdir().expect("link tempdir");
+    let real_path = target_dir.path().join("real.excalidraw");
+    let link_path = link_dir.path().join("link.excalidraw");
+
+    fs::write(&real_path, fixture("v1")).expect("write target v1");
+    symlink(&real_path, &link_path).expect("create symlink");
+
+    let (tx, rx) = mpsc::channel::<FileDoc>();
+    let _watcher = watch(&link_path, move |doc| {
+        let _ = tx.send(doc);
+    })
+    .expect("start watch on symlink");
+
+    let v2 = fixture("v2-atomic-target");
+    let mut tmp = NamedTempFile::new_in(target_dir.path()).expect("temp file");
+    std::io::Write::write_all(&mut tmp, v2.as_bytes()).expect("write tmp");
+    tmp.persist(&real_path).expect("atomic rename target");
+
+    let doc = rx
+        .recv_timeout(EVENT_TIMEOUT)
+        .expect("receive symlink target rewrite");
+    assert_eq!(doc.path, link_path);
+    assert_eq!(doc.contents, v2);
+    assert_eq!(doc.hash, hash(&v2));
+
+    let v3 = fixture("v3-replace-link");
+    let mut link_tmp = NamedTempFile::new_in(link_dir.path()).expect("link temp file");
+    std::io::Write::write_all(&mut link_tmp, v3.as_bytes()).expect("write link tmp");
+    link_tmp.persist(&link_path).expect("replace link itself");
+
+    let doc2 = rx
+        .recv_timeout(EVENT_TIMEOUT)
+        .expect("receive link replacement");
+    assert_eq!(doc2.path, link_path);
+    assert_eq!(doc2.contents, v3);
+    assert_eq!(doc2.hash, hash(&v3));
+}

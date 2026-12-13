@@ -1,4 +1,5 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
+use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -11,6 +12,11 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as Not
 use crate::{open, CoreError, FileDoc};
 
 const DEBOUNCE: Duration = Duration::from_millis(150);
+
+struct WatchPlan {
+    dirs: Vec<PathBuf>,
+    targets: Vec<PathBuf>,
+}
 
 enum WatchMsg {
     Changed,
@@ -45,22 +51,25 @@ pub fn watch(
     path: &Path,
     on_change: impl Fn(FileDoc) + Send + 'static,
 ) -> Result<Watcher, CoreError> {
-    let (parent, target_name) = resolve_watch_target(path)?;
+    let plan = build_watch_plan(path)?;
     let (tx, rx) = mpsc::channel::<WatchMsg>();
     let event_tx = tx.clone();
+    let targets = plan.targets;
 
     let mut notify_watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
         if let Ok(event) = res {
-            if is_relevant_event(&event, &target_name) {
+            if is_relevant_event(&event, &targets) {
                 let _ = event_tx.send(WatchMsg::Changed);
             }
         }
     })
     .map_err(|err| map_notify_error(path, err))?;
 
-    notify_watcher
-        .watch(&parent, RecursiveMode::NonRecursive)
-        .map_err(|err| map_notify_error(&parent, err))?;
+    for dir in &plan.dirs {
+        notify_watcher
+            .watch(dir, RecursiveMode::NonRecursive)
+            .map_err(|err| map_notify_error(dir, err))?;
+    }
 
     let initial_hash = open(path).ok().map(|doc| doc.hash);
     let watch_path = path.to_path_buf();
@@ -74,6 +83,31 @@ pub fn watch(
         stop_tx: tx,
         worker: Some(handle),
     })
+}
+
+fn build_watch_plan(path: &Path) -> Result<WatchPlan, CoreError> {
+    let (link_parent, link_name) = resolve_watch_target(path)?;
+    let canonical_parent =
+        fs::canonicalize(&link_parent).map_err(|err| map_path_io_error(&link_parent, err))?;
+
+    let mut dirs = vec![canonical_parent.clone()];
+    let mut targets = vec![canonical_parent.join(link_name)];
+
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        if let Ok(real_path) = fs::canonicalize(path) {
+            if let Ok((real_parent, real_name)) = resolve_watch_target(&real_path) {
+                let real_target = real_parent.join(real_name);
+                if !targets.contains(&real_target) {
+                    targets.push(real_target);
+                }
+                if !dirs.contains(&real_parent) {
+                    dirs.push(real_parent);
+                }
+            }
+        }
+    }
+
+    Ok(WatchPlan { dirs, targets })
 }
 
 fn resolve_watch_target(path: &Path) -> Result<(PathBuf, OsString), CoreError> {
@@ -91,7 +125,7 @@ fn resolve_watch_target(path: &Path) -> Result<(PathBuf, OsString), CoreError> {
     Ok((parent, target_name))
 }
 
-fn is_relevant_event(event: &Event, target_name: &OsStr) -> bool {
+fn is_relevant_event(event: &Event, targets: &[PathBuf]) -> bool {
     let kind_matches = match event.kind {
         EventKind::Create(_) | EventKind::Modify(_) | EventKind::Any | EventKind::Other => true,
         EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
@@ -105,7 +139,7 @@ fn is_relevant_event(event: &Event, target_name: &OsStr) -> bool {
     event
         .paths
         .iter()
-        .any(|p| p.file_name() == Some(target_name))
+        .any(|p| targets.iter().any(|target| p == target))
 }
 
 fn run_debounce_loop(
@@ -177,13 +211,18 @@ fn handle_settled(
     }
 }
 
+fn map_path_io_error(path: &Path, err: std::io::Error) -> CoreError {
+    if err.kind() == ErrorKind::NotFound {
+        CoreError::NotFound(path.to_path_buf())
+    } else {
+        CoreError::Io(err)
+    }
+}
+
 fn map_notify_error(path: &Path, err: notify::Error) -> CoreError {
     match err.kind {
         notify::ErrorKind::PathNotFound => CoreError::NotFound(path.to_path_buf()),
-        notify::ErrorKind::Io(io_err) if io_err.kind() == ErrorKind::NotFound => {
-            CoreError::NotFound(path.to_path_buf())
-        }
-        notify::ErrorKind::Io(io_err) => CoreError::Io(io_err),
+        notify::ErrorKind::Io(io_err) => map_path_io_error(path, io_err),
         _ => CoreError::Io(std::io::Error::other(err)),
     }
 }

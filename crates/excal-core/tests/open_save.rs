@@ -223,6 +223,20 @@ fn save_rejects_invalid_contents_and_preserves_original() {
 
 #[cfg(unix)]
 #[test]
+fn save_new_file_has_0644_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("fresh.excalidraw");
+
+    save(&path, &fixture("fresh"), None).expect("save fresh file");
+
+    let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o644);
+}
+
+#[cfg(unix)]
+#[test]
 fn save_preserves_unix_file_permissions() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -239,6 +253,45 @@ fn save_preserves_unix_file_permissions() {
     let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
     assert_eq!(dir_entries(dir.path()), vec!["secret.excalidraw"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn save_through_symlink_updates_target_and_preserves_symlink() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let target_dir = tempdir().expect("target tempdir");
+    let link_dir = tempdir().expect("link tempdir");
+    let real_path = target_dir.path().join("real.excalidraw");
+    let link_path = link_dir.path().join("link.excalidraw");
+
+    let v1 = fixture("v1");
+    let v2 = fixture("v2");
+    fs::write(&real_path, &v1).expect("write target");
+    fs::set_permissions(&real_path, fs::Permissions::from_mode(0o600)).expect("chmod 600");
+    symlink(&real_path, &link_path).expect("create symlink");
+
+    let doc = save(&link_path, &v2, Some(&hash(&v1))).expect("save through symlink");
+
+    assert_eq!(doc.path, link_path);
+    assert_eq!(doc.contents, v2);
+    assert_eq!(doc.hash, hash(&v2));
+    assert!(
+        fs::symlink_metadata(&link_path)
+            .expect("symlink metadata")
+            .file_type()
+            .is_symlink(),
+        "link must remain a symlink"
+    );
+    assert_eq!(fs::read_to_string(&real_path).expect("read target"), v2);
+    let mode = fs::metadata(&real_path)
+        .expect("target metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+    assert_eq!(dir_entries(target_dir.path()), vec!["real.excalidraw"]);
+    assert_eq!(dir_entries(link_dir.path()), vec!["link.excalidraw"]);
 }
 
 #[test]
