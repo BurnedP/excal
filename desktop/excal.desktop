@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=excal
+GenericName=Whiteboard
+Comment=Open and edit Excalidraw drawings
+Exec=excal -- %F
+Icon=excal
+Terminal=false
+Categories=Graphics;VectorGraphics;
+MimeType=application/vnd.excalidraw+json;
+StartupNotify=true
+# TODO: confirm StartupWMClass matches the Wayland app_id / X11 WM_CLASS reported by the built Oxreact host.
+StartupWMClass=excal
