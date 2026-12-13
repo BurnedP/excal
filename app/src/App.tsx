@@ -44,6 +44,8 @@ export function App() {
             initialData={initialData}
             onExcalidrawAPI={setApi}
             onChange={handleExcalidrawChange}
+            handleKeyboardGlobally
+            autoFocus
           />
         )}
       </div>

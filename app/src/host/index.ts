@@ -1,4 +1,5 @@
 import type { Host } from "./types";
+import { createOxreactHost, isOxreactRuntime } from "./oxreact";
 import { createTauriHost, isTauriRuntime } from "./tauri";
 import { createWebHost } from "./web";
 
@@ -17,7 +18,11 @@ export function getHost(): Host {
     return window.__excalHost;
   }
   if (!cachedHost) {
-    cachedHost = isTauriRuntime() ? createTauriHost() : createWebHost();
+    cachedHost = isOxreactRuntime()
+      ? createOxreactHost()
+      : isTauriRuntime()
+        ? createTauriHost()
+        : createWebHost();
   }
   return cachedHost;
 }
