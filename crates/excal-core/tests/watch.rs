@@ -3,7 +3,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use excal_core::{hash, save, watch, FileDoc};
+use excal_core::{hash, open, save, watch, FileDoc};
 use tempfile::{tempdir, NamedTempFile};
 
 const EVENT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -22,7 +22,7 @@ fn watch_plain_overwrite_fires_once() {
     fs::write(&path, fixture("v1")).expect("write v1");
 
     let (tx, rx) = mpsc::channel::<FileDoc>();
-    let _watcher = watch(&path, move |doc| {
+    let _watcher = watch(&path, None, move |doc| {
         let _ = tx.send(doc);
     })
     .expect("start watch");
@@ -48,7 +48,7 @@ fn watch_atomic_replace_fires_once() {
     fs::write(&path, fixture("v1")).expect("write v1");
 
     let (tx, rx) = mpsc::channel::<FileDoc>();
-    let _watcher = watch(&path, move |doc| {
+    let _watcher = watch(&path, None, move |doc| {
         let _ = tx.send(doc);
     })
     .expect("start watch");
@@ -78,7 +78,7 @@ fn watch_identical_content_does_not_fire() {
     fs::write(&path, &body).expect("write initial");
 
     let (tx, rx) = mpsc::channel::<FileDoc>();
-    let _watcher = watch(&path, move |doc| {
+    let _watcher = watch(&path, None, move |doc| {
         let _ = tx.send(doc);
     })
     .expect("start watch");
@@ -98,7 +98,7 @@ fn watch_two_rapid_writes_fire_once_with_final_content() {
     fs::write(&path, fixture("v0")).expect("write v0");
 
     let (tx, rx) = mpsc::channel::<FileDoc>();
-    let _watcher = watch(&path, move |doc| {
+    let _watcher = watch(&path, None, move |doc| {
         let _ = tx.send(doc);
     })
     .expect("start watch");
@@ -128,7 +128,7 @@ fn watch_after_own_save_emits_saved_hash() {
     let initial = save(&path, &fixture("v1"), None).expect("save v1");
 
     let (tx, rx) = mpsc::channel::<FileDoc>();
-    let _watcher = watch(&path, move |doc| {
+    let _watcher = watch(&path, None, move |doc| {
         let _ = tx.send(doc);
     })
     .expect("start watch");
@@ -147,7 +147,7 @@ fn watch_drop_stops_events() {
     fs::write(&path, fixture("v1")).expect("write v1");
 
     let (tx, rx) = mpsc::channel::<FileDoc>();
-    let watcher = watch(&path, move |doc| {
+    let watcher = watch(&path, None, move |doc| {
         let _ = tx.send(doc);
     })
     .expect("start watch");
@@ -169,7 +169,7 @@ fn watch_skips_unparseable_intermediate_state_and_recovers() {
     fs::write(&path, fixture("v1")).expect("write v1");
 
     let (tx, rx) = mpsc::channel::<FileDoc>();
-    let _watcher = watch(&path, move |doc| {
+    let _watcher = watch(&path, None, move |doc| {
         let _ = tx.send(doc);
     })
     .expect("start watch");
@@ -195,7 +195,7 @@ fn watch_delete_does_not_fire_and_recreate_fires() {
     fs::write(&path, fixture("v1")).expect("write v1");
 
     let (tx, rx) = mpsc::channel::<FileDoc>();
-    let _watcher = watch(&path, move |doc| {
+    let _watcher = watch(&path, None, move |doc| {
         let _ = tx.send(doc);
     })
     .expect("start watch");
@@ -222,7 +222,7 @@ fn watch_ignores_other_files_in_parent_directory() {
     fs::write(&path, fixture("v1")).expect("write target");
 
     let (tx, rx) = mpsc::channel::<FileDoc>();
-    let _watcher = watch(&path, move |doc| {
+    let _watcher = watch(&path, None, move |doc| {
         let _ = tx.send(doc);
     })
     .expect("start watch");
@@ -241,7 +241,7 @@ fn watch_survives_consecutive_atomic_replaces() {
     fs::write(&path, fixture("v1")).expect("write v1");
 
     let (tx, rx) = mpsc::channel::<FileDoc>();
-    let _watcher = watch(&path, move |doc| {
+    let _watcher = watch(&path, None, move |doc| {
         let _ = tx.send(doc);
     })
     .expect("start watch");
@@ -262,7 +262,7 @@ fn watch_missing_parent_returns_not_found() {
     let dir = tempdir().expect("tempdir");
     let path = dir.path().join("nonexistent-dir").join("doc.excalidraw");
 
-    let err = watch(&path, |_| {}).err().expect("expected error");
+    let err = watch(&path, None, |_| {}).err().expect("expected error");
     assert!(matches!(err, excal_core::CoreError::NotFound(_)));
 }
 
@@ -280,7 +280,7 @@ fn watch_through_symlink_fires_on_atomic_target_rewrite() {
     symlink(&real_path, &link_path).expect("create symlink");
 
     let (tx, rx) = mpsc::channel::<FileDoc>();
-    let _watcher = watch(&link_path, move |doc| {
+    let _watcher = watch(&link_path, None, move |doc| {
         let _ = tx.send(doc);
     })
     .expect("start watch on symlink");
@@ -308,4 +308,54 @@ fn watch_through_symlink_fires_on_atomic_target_rewrite() {
     assert_eq!(doc2.path, link_path);
     assert_eq!(doc2.contents, v3);
     assert_eq!(doc2.hash, hash(&v3));
+}
+
+#[test]
+fn watch_reports_change_between_open_and_watch_from_known_hash() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("gap.excalidraw");
+    let v1 = fixture("v1");
+    let v2 = fixture("v2-written-before-watch");
+    fs::write(&path, &v1).expect("write v1");
+
+    let opened = open(&path).expect("open v1");
+    fs::write(&path, &v2).expect("write v2 before watch starts");
+
+    let (tx, rx) = mpsc::channel::<FileDoc>();
+    let _watcher = watch(&path, Some(&opened.hash), move |doc| {
+        let _ = tx.send(doc);
+    })
+    .expect("start watch with known hash");
+
+    let doc = rx
+        .recv_timeout(EVENT_TIMEOUT)
+        .expect("watcher should promptly report change written between open and watch");
+    assert_eq!(doc.path, path);
+    assert_eq!(doc.contents, v2);
+    assert_eq!(doc.hash, hash(&v2));
+
+    assert!(
+        rx.recv_timeout(QUIET_WINDOW).is_err(),
+        "expected only one event"
+    );
+}
+
+#[test]
+fn watch_matching_known_hash_does_not_fire() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("unchanged.excalidraw");
+    let v1 = fixture("v1");
+    fs::write(&path, &v1).expect("write v1");
+
+    let opened = open(&path).expect("open v1");
+    let (tx, rx) = mpsc::channel::<FileDoc>();
+    let _watcher = watch(&path, Some(&opened.hash), move |doc| {
+        let _ = tx.send(doc);
+    })
+    .expect("start watch with matching known hash");
+
+    assert!(
+        rx.recv_timeout(QUIET_WINDOW).is_err(),
+        "matching known hash must not trigger an event"
+    );
 }

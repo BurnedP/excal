@@ -304,3 +304,67 @@ fn save_persist_failure_leaves_no_temp_files() {
     assert!(matches!(err, CoreError::Io(_)));
     assert_eq!(dir_entries(dir.path()), vec!["already-a-dir.excalidraw"]);
 }
+
+#[test]
+fn save_missing_file_with_expected_hash_returns_not_found() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("deleted.excalidraw");
+    let expected = hash(&fixture("v1"));
+
+    let err = save(&path, &fixture("v2"), Some(&expected)).expect_err("expected NotFound");
+    assert!(matches!(err, CoreError::NotFound(p) if p == path));
+    assert!(!path.exists(), "missing file must not be recreated");
+    assert!(dir_entries(dir.path()).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn save_readonly_file_returns_permission_denied() {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("readonly.excalidraw");
+    let original = fixture("locked");
+    fs::write(&path, &original).expect("write original");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).expect("chmod 444");
+
+    for expected in [Some(hash(&original)), None] {
+        let err = save(&path, &fixture("edit"), expected.as_deref())
+            .expect_err("expected PermissionDenied");
+        match err {
+            CoreError::Io(io_err) => {
+                assert_eq!(io_err.kind(), ErrorKind::PermissionDenied);
+                assert_eq!(io_err.to_string(), "file is read-only");
+            }
+            other => panic!("expected Io(PermissionDenied), got {other:?}"),
+        }
+    }
+
+    assert_eq!(fs::read_to_string(&path).expect("read original"), original);
+    assert_eq!(dir_entries(dir.path()), vec!["readonly.excalidraw"]);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("restore writable");
+}
+
+#[test]
+fn save_non_utf8_disk_file_returns_invalid_instead_of_conflict() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("corrupt.excalidraw");
+    let raw = [0xff_u8, 0xfe, 0x00, 0x80];
+    fs::write(&path, raw).expect("write non-utf8");
+
+    let open_err = open(&path).expect_err("open must reject non-utf8");
+    assert!(matches!(
+        open_err,
+        CoreError::Invalid(msg) if msg == "file is not valid UTF-8"
+    ));
+
+    let err = save(&path, &fixture("mine"), Some(&hash(&fixture("old"))))
+        .expect_err("save must reject non-utf8 disk file");
+    assert!(
+        matches!(err, CoreError::Invalid(ref msg) if msg == "file is not valid UTF-8"),
+        "expected Invalid(\"file is not valid UTF-8\"), got {err:?}"
+    );
+    assert_eq!(fs::read(&path).expect("read raw"), raw);
+    assert_eq!(dir_entries(dir.path()), vec!["corrupt.excalidraw"]);
+}
