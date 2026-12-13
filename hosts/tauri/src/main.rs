@@ -12,8 +12,7 @@ use crate::paths::parse_initial_path;
 use crate::state::AppState;
 
 fn is_debug_enabled() -> bool {
-    std::env::var_os("EXCAL_DEBUG")
-        .is_some_and(|val| !val.is_empty() && val != "0")
+    std::env::var_os("EXCAL_DEBUG").is_some_and(|val| !val.is_empty() && val != "0")
 }
 
 fn main() {
@@ -52,6 +51,8 @@ fn main() {
             commands::open_window,
             commands::scratch_path,
             commands::close_ready,
+            commands::close_veto,
+            commands::close_force,
             commands::debug_mark,
         ])
         .on_window_event(|window, event| {

@@ -1,6 +1,9 @@
+use std::collections::hash_map::RandomState;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
+use std::hash::BuildHasher;
 use std::path::{Component, Path, PathBuf};
+use std::time::Instant;
 
 /// Parse the first non-flag CLI argument and resolve it to a lexically normalized
 /// absolute path relative to `cwd`.
@@ -84,28 +87,51 @@ pub fn resolve_scratch_dir(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) 
     std::env::temp_dir().join("excal").join("scratch")
 }
 
+fn random_u16() -> u16 {
+    #[cfg(unix)]
+    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
+        let mut buf = [0u8; 2];
+        if std::io::Read::read_exact(&mut file, &mut buf).is_ok() {
+            return u16::from_be_bytes(buf);
+        }
+    }
+    RandomState::new().hash_one(Instant::now()) as u16
+}
+
 /// Pick the next unused scratch file path under `scratch_dir` for `timestamp`
-/// (`YYYYMMDD-HHMMSS`), adding `-2`, `-3`, ... when the path already exists on
-/// disk or was previously allocated by this process. Does not create the file.
+/// (`YYYYMMDD-HHMMSS`) and `pid`, formatted as
+/// `untitled-YYYYMMDD-HHMMSS-<pid>-<4 random hex>.excalidraw`.
+/// Checks both disk existence and the in-process `allocated` set. Does not create the file.
 pub fn next_scratch_path(
     scratch_dir: &Path,
     timestamp: &str,
+    pid: u32,
     allocated: &mut HashSet<PathBuf>,
 ) -> PathBuf {
-    let mut suffix: u32 = 1;
-    loop {
-        let filename = if suffix == 1 {
-            format!("untitled-{timestamp}.excalidraw")
+    next_scratch_path_with(scratch_dir, timestamp, pid, allocated, random_u16)
+}
+
+pub fn next_scratch_path_with(
+    scratch_dir: &Path,
+    timestamp: &str,
+    pid: u32,
+    allocated: &mut HashSet<PathBuf>,
+    mut next_rand: impl FnMut() -> u16,
+) -> PathBuf {
+    for attempt in 0u32.. {
+        let suffix = if attempt < 64 {
+            next_rand()
         } else {
-            format!("untitled-{timestamp}-{suffix}.excalidraw")
+            next_rand().wrapping_add((attempt - 63) as u16)
         };
+        let filename = format!("untitled-{timestamp}-{pid}-{suffix:04x}.excalidraw");
         let candidate = scratch_dir.join(filename);
         if !candidate.exists() && !allocated.contains(&candidate) {
             allocated.insert(candidate.clone());
             return candidate;
         }
-        suffix += 1;
     }
+    unreachable!("scratch path allocation always terminates on an unused candidate")
 }
 
 #[cfg(test)]
@@ -174,24 +200,87 @@ mod tests {
     }
 
     #[test]
-    fn next_scratch_path_adds_numeric_suffix_on_disk_or_memory_collision() {
+    fn next_scratch_path_retries_on_disk_or_memory_collision() {
         let dir = tempdir().expect("tempdir");
-        let existing = dir.path().join("untitled-20261213-160000.excalidraw");
+        let existing = dir
+            .path()
+            .join("untitled-20261213-160000-4242-00ab.excalidraw");
         fs::write(&existing, "{}").expect("write existing");
 
         let mut allocated = HashSet::new();
-        let first = next_scratch_path(dir.path(), "20261213-160000", &mut allocated);
+        let mut seq = [0x00ab_u16, 0x1234, 0x1234, 0xbeef].into_iter();
+        let first =
+            next_scratch_path_with(dir.path(), "20261213-160000", 4242, &mut allocated, || {
+                seq.next().expect("rand")
+            });
         assert_eq!(
             first,
-            dir.path().join("untitled-20261213-160000-2.excalidraw")
+            dir.path()
+                .join("untitled-20261213-160000-4242-1234.excalidraw")
         );
         assert!(!first.exists(), "must not create the scratch file");
 
-        let second = next_scratch_path(dir.path(), "20261213-160000", &mut allocated);
+        let second =
+            next_scratch_path_with(dir.path(), "20261213-160000", 4242, &mut allocated, || {
+                seq.next().expect("rand")
+            });
         assert_eq!(
             second,
-            dir.path().join("untitled-20261213-160000-3.excalidraw")
+            dir.path()
+                .join("untitled-20261213-160000-4242-beef.excalidraw")
         );
         assert!(!second.exists());
+    }
+
+    #[test]
+    fn next_scratch_path_is_unique_across_two_simulated_pids() {
+        let dir = tempdir().expect("tempdir");
+        let mut allocated_a = HashSet::new();
+        let mut allocated_b = HashSet::new();
+
+        let from_pid_a = next_scratch_path_with(
+            dir.path(),
+            "20261213-160000",
+            1001,
+            &mut allocated_a,
+            || 0x0a1b,
+        );
+        let from_pid_b = next_scratch_path_with(
+            dir.path(),
+            "20261213-160000",
+            1002,
+            &mut allocated_b,
+            || 0x0a1b,
+        );
+
+        assert_ne!(from_pid_a, from_pid_b);
+        assert_eq!(
+            from_pid_a,
+            dir.path()
+                .join("untitled-20261213-160000-1001-0a1b.excalidraw")
+        );
+        assert_eq!(
+            from_pid_b,
+            dir.path()
+                .join("untitled-20261213-160000-1002-0a1b.excalidraw")
+        );
+    }
+
+    #[test]
+    fn next_scratch_path_uses_pid_and_four_hex_digits() {
+        let dir = tempdir().expect("tempdir");
+        let mut allocated = HashSet::new();
+        let path = next_scratch_path(dir.path(), "20261213-160000", 777, &mut allocated);
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("utf-8 name");
+        let suffix = name
+            .strip_prefix("untitled-20261213-160000-777-")
+            .and_then(|s| s.strip_suffix(".excalidraw"))
+            .expect("expected untitled-<ts>-<pid>-<4hex>.excalidraw");
+        assert_eq!(suffix.len(), 4);
+        assert!(suffix.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
+        assert!(!path.exists());
     }
 }

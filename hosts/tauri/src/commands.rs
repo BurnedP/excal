@@ -12,7 +12,7 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 use crate::paths::{next_scratch_path, resolve_scratch_dir};
 use crate::state::{AppState, CloseRequestAction};
 
-const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[tauri::command]
 pub fn initial_path(state: State<'_, AppState>) -> Option<String> {
@@ -54,14 +54,19 @@ pub async fn save(
 }
 
 #[tauri::command]
-pub fn watch(path: String, window: Window, state: State<'_, AppState>) -> Result<(), CoreError> {
+pub fn watch(
+    path: String,
+    known_hash: Option<String>,
+    window: Window,
+    state: State<'_, AppState>,
+) -> Result<(), CoreError> {
     state.debug_log(&format!("watch path={path}"));
     let target = PathBuf::from(&path);
     let emit_window = window.clone();
     let debug = state.debug;
     let started_at = state.started_at;
 
-    let new_watcher = excal_core::watch(&target, move |doc| {
+    let new_watcher = excal_core::watch(&target, known_hash.as_deref(), move |doc| {
         if debug {
             let short_hash = &doc.hash[..8.min(doc.hash.len())];
             eprintln!(
@@ -165,12 +170,13 @@ pub fn scratch_path(state: State<'_, AppState>) -> Result<String, CoreError> {
     fs::create_dir_all(&scratch_dir).map_err(CoreError::Io)?;
 
     let timestamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let pid = std::process::id();
     let candidate = {
         let mut allocated = match state.scratch_allocated.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        next_scratch_path(&scratch_dir, &timestamp, &mut allocated)
+        next_scratch_path(&scratch_dir, &timestamp, pid, &mut allocated)
     };
     Ok(candidate.to_string_lossy().into_owned())
 }
@@ -178,7 +184,23 @@ pub fn scratch_path(state: State<'_, AppState>) -> Result<String, CoreError> {
 #[tauri::command]
 pub fn close_ready(window: Window, state: State<'_, AppState>) {
     state.debug_log("close_ready invoked by JS");
-    finish_close(&window, "js-ready");
+    if state.on_close_ready() {
+        destroy_window(&window, &state, "js-ready");
+    }
+}
+
+#[tauri::command]
+pub fn close_veto(state: State<'_, AppState>) {
+    state.debug_log("close_veto invoked by JS");
+    state.on_close_veto();
+}
+
+#[tauri::command]
+pub fn close_force(window: Window, state: State<'_, AppState>) {
+    state.debug_log("close_force invoked by JS");
+    if state.on_close_force() {
+        destroy_window(&window, &state, "js-force");
+    }
 }
 
 #[tauri::command]
@@ -188,13 +210,7 @@ pub fn debug_mark(label: String, state: State<'_, AppState>) {
 
 pub fn handle_close_requested(window: &Window, api: &CloseRequestApi) {
     let state = window.state::<AppState>();
-    let action = {
-        let mut phase = match state.close_phase.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        phase.on_close_requested()
-    };
+    let (action, cancel_rx) = state.on_close_requested();
 
     match action {
         CloseRequestAction::AllowClose => {}
@@ -202,36 +218,38 @@ pub fn handle_close_requested(window: &Window, api: &CloseRequestApi) {
             api.prevent_close();
             state.debug_log("close-requested ignored (already waiting)");
         }
-        CloseRequestAction::PromptJs => {
+        CloseRequestAction::PromptJs { generation } => {
             api.prevent_close();
             state.debug_log("close-requested -> emitting excal://close-requested");
             if let Err(err) = window.emit("excal://close-requested", ()) {
                 eprintln!("failed to emit excal://close-requested: {err}");
-                finish_close(window, "emit-failed");
+                if state.on_close_force() {
+                    destroy_window(window, &state, "emit-failed");
+                }
                 return;
             }
-            let win = window.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(CLOSE_TIMEOUT);
-                finish_close(&win, "timeout");
-            });
+            if let Some(rx) = cancel_rx {
+                spawn_close_timer(window.clone(), rx, generation);
+            }
         }
     }
 }
 
-fn finish_close(window: &Window, reason: &str) {
-    let state = window.state::<AppState>();
-    let should_close = {
-        let mut phase = match state.close_phase.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        phase.begin_final_close()
-    };
-    if !should_close {
-        return;
-    }
+fn spawn_close_timer(window: Window, cancel_rx: mpsc::Receiver<()>, generation: u64) {
+    std::thread::spawn(move || {
+        if matches!(
+            cancel_rx.recv_timeout(CLOSE_TIMEOUT),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ) {
+            let state = window.state::<AppState>();
+            if state.on_close_timeout(generation) {
+                destroy_window(&window, &state, "timeout");
+            }
+        }
+    });
+}
 
+fn destroy_window(window: &Window, state: &AppState, reason: &str) {
     state.debug_log(&format!("closing window ({reason})"));
     state.drop_watcher();
     if let Err(err) = window.destroy() {
