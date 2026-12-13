@@ -1,0 +1,4 @@
+console.log: EXCAL onchange-scene {"ms":299,"elements":663}
+console.log: EXCAL onchange-scene {"ms":312,"elements":663}
+JavaScript error: Uncaught null
+console.error: null

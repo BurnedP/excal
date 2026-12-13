@@ -1,0 +1,12 @@
+[
+  {
+    "name": "a hung page loses its window after the 3 s grace, others stay",
+    "ok": true,
+    "detail": {
+      "goneAt": 3017,
+      "remaining": [
+        "main"
+      ]
+    }
+  }
+]

@@ -1,0 +1,189 @@
+[
+  {
+    "name": "primary loads the argv file",
+    "ok": true,
+    "detail": {
+      "marker": "{\"ms\":290,\"elements\":663}",
+      "title": "a.excalidraw · excal",
+      "search": ""
+    }
+  },
+  {
+    "name": "external atomic rewrite reloads the canvas",
+    "ok": true,
+    "detail": {
+      "count": 600,
+      "title": "a.excalidraw · excal"
+    }
+  },
+  {
+    "name": "open_window opens B in a second window of the same process",
+    "ok": true,
+    "detail": {
+      "opened": {
+        "label": "doc-e44fa126dc95a4d9-1",
+        "focused": false
+      },
+      "search": "?path=/tmp/excal-drive-mlbtzG/b.excalidraw",
+      "title": "b.excalidraw · excal"
+    }
+  },
+  {
+    "name": "opening an open file focuses its window, no duplicate",
+    "ok": true,
+    "detail": {
+      "againB": {
+        "label": "doc-e44fa126dc95a4d9-1",
+        "focused": true
+      },
+      "againA": {
+        "label": "main",
+        "focused": true
+      },
+      "windows": [
+        [
+          "main",
+          true
+        ],
+        [
+          "doc-e44fa126dc95a4d9-1",
+          true
+        ]
+      ]
+    }
+  },
+  {
+    "name": "each window owns one watcher",
+    "ok": true,
+    "detail": {
+      "ids": [
+        "w1",
+        "w2"
+      ]
+    }
+  },
+  {
+    "name": "edit A: A is dirty, B stays clean",
+    "ok": true,
+    "detail": {
+      "tool": "rectangle",
+      "countA": 601,
+      "titleA": "● a.excalidraw · excal",
+      "countB": 50,
+      "titleB": "b.excalidraw · excal",
+      "diskB": true
+    }
+  },
+  {
+    "name": "Ctrl+S saves A; B's file and window are untouched",
+    "ok": true,
+    "detail": {
+      "savedA": 601,
+      "hashBUnchanged": true
+    }
+  },
+  {
+    "name": "rewrite B on disk: only B reloads",
+    "ok": true,
+    "detail": {
+      "countB": 40,
+      "countA": 601,
+      "titleA": "a.excalidraw · excal",
+      "aDiskUnchanged": true,
+      "aOnChangeCalls": 0
+    }
+  },
+  {
+    "name": "A->B paste through the types the system clipboard keeps",
+    "ok": true,
+    "detail": {
+      "selected": 532,
+      "before": 40,
+      "after": 641,
+      "copiedTypes": [
+        "application/vnd.excalidraw.clipboard+json",
+        "text/plain"
+      ],
+      "focusB": "excalidraw excalidraw-container notranslate theme--dark"
+    }
+  },
+  {
+    "name": "A->B paste with every copied type kept (test-control clipboard)",
+    "ok": true,
+    "detail": {
+      "observed": "pasted nothing (Oxreact custom-type bug)",
+      "selected": 532,
+      "n0": 641,
+      "n1": 641,
+      "copiedTypes": [
+        "application/vnd.excalidraw.clipboard+json",
+        "text/plain"
+      ],
+      "pasteItemKinds": [
+        "file:application/vnd.excalidraw.clipboard+json",
+        "string:text/plain"
+      ]
+    }
+  },
+  {
+    "name": "close with unsaved edits saves, then closes only that window",
+    "ok": true,
+    "detail": {
+      "veto": {
+        "closed": false
+      },
+      "closeMs": 102,
+      "diskChanged": true,
+      "remaining": [
+        "main"
+      ],
+      "w1Alive": true
+    }
+  },
+  {
+    "name": "empty window autosaves its first edit to a scratch file",
+    "ok": true,
+    "detail": {
+      "search": "?w=1",
+      "files": [
+        "untitled-20261213-193152.excalidraw"
+      ],
+      "title": "Untitled · excal",
+      "count": 1
+    }
+  },
+  {
+    "name": "after the primary closes, another window still opens windows",
+    "ok": true,
+    "detail": {
+      "fromSecondary": {
+        "label": "doc-9ab90a6d0c438fef-3",
+        "focused": false
+      },
+      "windows": [
+        "new-2",
+        "doc-9ab90a6d0c438fef-3"
+      ]
+    }
+  },
+  {
+    "name": "after Save As, the first file opens anew and the new file focuses",
+    "ok": true,
+    "detail": {
+      "titleW4": "d.excalidraw · excal",
+      "reopenC": {
+        "label": "doc-9ab90a6d0c438fef-4",
+        "focused": false
+      },
+      "againD": {
+        "label": "doc-9ab90a6d0c438fef-3",
+        "focused": true
+      },
+      "windows": [
+        "new-2",
+        "doc-9ab90a6d0c438fef-3",
+        "doc-9ab90a6d0c438fef-4"
+      ]
+    }
+  }
+]
