@@ -35,4 +35,10 @@ export interface Host {
   pickSavePath(suggestedName: string): Promise<string | null>;
   setTitle(title: string): void;
   openWindow(path: string | null): Promise<void>;     // new independent window for path (or empty)
+  scratchPath(): Promise<string>;
+      // a new unique absolute path for an untitled drawing, in the app's data dir
+      // (~/.local/share/excal/scratch/untitled-YYYYMMDD-HHMMSS.excalidraw). The file is not created.
+  onCloseRequested(handler: () => Promise<void>): () => void;
+      // the host calls handler when the user closes the window and waits for it (at most 3 s)
+      // before closing. The app flushes any pending save there. Returns an unsubscribe function.
 }

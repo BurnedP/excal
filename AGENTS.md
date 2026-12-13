@@ -21,7 +21,7 @@ tasks/               todo.md (plan), lessons.md, architecture-log.md.
 
 ## Pinned versions
 
-- `@excalidraw/excalidraw` **0.18.1** exactly (the version Oxreact tests against). React 19.
+- `@excalidraw/excalidraw` **0.18.0-0d9da45** exactly: the master snapshot of 2026-12-12 (npm `next` tag), the same code excalidraw.com runs. NOT 0.18.1: excalidraw.com now writes a newer arrow-binding format (`mode`, `fixedPoint`) and elbow arrows, and saving those files through 0.18.1 would downgrade them. Bump the snapshot on purpose, never with a range. React 19.
 - Rust stable (system cargo 1.99). Edition 2021.
 - Tauri 2.x, `@oxreact/cli` 0.6.x.
 
@@ -55,6 +55,12 @@ export interface Host {
   pickSavePath(suggestedName: string): Promise<string | null>;
   setTitle(title: string): void;
   openWindow(path: string | null): Promise<void>;     // new independent window for path (or empty)
+  scratchPath(): Promise<string>;
+      // a new unique absolute path for an untitled drawing, in the app's data dir
+      // (~/.local/share/excal/scratch/untitled-YYYYMMDD-HHMMSS.excalidraw). The file is not created.
+  onCloseRequested(handler: () => Promise<void>): () => void;
+      // the host calls handler when the user closes the window and waits for it (at most 3 s)
+      // before closing. The app flushes any pending save there. Returns an unsubscribe function.
 }
 ```
 
@@ -84,12 +90,15 @@ Rules for `watch`: watch the parent directory and filter by file name (an atomic
 ## Frontend behaviour (app/)
 
 - Start: `initialPath()`. Load it, or show an empty canvas titled `Untitled · excal`.
+- Untitled drawings never get lost: on the first edit, take `scratchPath()` as the doc's path and autosave there like any file. The title still says `Untitled · excal` while the path is inside the scratch dir. Save as moves it to a real path (write the new file; leave the scratch file).
+- Close: `onCloseRequested` cancels the autosave timer and, if dirty and not in conflict, saves immediately. In conflict, it saves the user's version next to the file as `name.conflict-YYYYMMDD-HHMMSS.excalidraw` instead of overwriting, so neither side is lost.
 - Title: `name.excalidraw · excal`, with a leading `● ` while there are unsaved changes.
 - Ctrl+S saves now. Autosave 1.5 s after the last change when the doc has a path and is dirty.
 - Ctrl+Shift+S save as. Ctrl+O and Ctrl+N open a NEW window (`openWindow`); a window holds one file for its whole life.
 - External change, doc clean: apply the new scene, keep the user's scroll and zoom.
 - External change or save conflict, doc dirty: show a bar with two actions. "Load from disk" (drop my edits) or "Keep mine" (next save overwrites, expectedHash = disk hash).
 - Ignore watch events whose hash equals the hash we just saved (our own write).
+- Round-trip fidelity: open then save a file without edits must keep every element field, including new-format bindings (`mode`, `fixedPoint`) and elbow arrows. Tests prove it with fixtures in the new format.
 - Serialize with Excalidraw's `serializeAsJSON(elements, appState, files, "local")`. Load with `restore`/`loadFromBlob` helpers so old files migrate the way excalidraw.com migrates them.
 - Fully offline: self-host the Excalidraw fonts (`window.EXCALIDRAW_ASSET_PATH`). No network requests at runtime.
 - Keep the state logic (dirty tracking, conflict state machine, title) in plain TS modules with unit tests, separate from React components.
