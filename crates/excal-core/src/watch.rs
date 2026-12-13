@@ -49,6 +49,7 @@ impl Drop for Watcher {
 
 pub fn watch(
     path: &Path,
+    known_hash: Option<&str>,
     on_change: impl Fn(FileDoc) + Send + 'static,
 ) -> Result<Watcher, CoreError> {
     let plan = build_watch_plan(path)?;
@@ -71,12 +72,18 @@ pub fn watch(
             .map_err(|err| map_notify_error(dir, err))?;
     }
 
-    let initial_hash = open(path).ok().map(|doc| doc.hash);
+    let check_immediately = known_hash.is_some();
+    let initial_hash = match known_hash {
+        Some(hash) => Some(hash.to_owned()),
+        None => open(path).ok().map(|doc| doc.hash),
+    };
     let watch_path = path.to_path_buf();
 
     let handle = thread::Builder::new()
         .name("excal-core-watch".into())
-        .spawn(move || run_debounce_loop(rx, watch_path, initial_hash, on_change))?;
+        .spawn(move || {
+            run_debounce_loop(rx, watch_path, initial_hash, check_immediately, on_change)
+        })?;
 
     Ok(Watcher {
         watcher: Some(notify_watcher),
@@ -126,6 +133,10 @@ fn resolve_watch_target(path: &Path) -> Result<(PathBuf, OsString), CoreError> {
 }
 
 fn is_relevant_event(event: &Event, targets: &[PathBuf]) -> bool {
+    if event.need_rescan() {
+        return true;
+    }
+
     let kind_matches = match event.kind {
         EventKind::Create(_) | EventKind::Modify(_) | EventKind::Any | EventKind::Other => true,
         EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
@@ -134,6 +145,10 @@ fn is_relevant_event(event: &Event, targets: &[PathBuf]) -> bool {
 
     if !kind_matches {
         return false;
+    }
+
+    if event.paths.is_empty() {
+        return true;
     }
 
     event
@@ -146,9 +161,14 @@ fn run_debounce_loop(
     rx: Receiver<WatchMsg>,
     path: PathBuf,
     mut last_hash: Option<String>,
+    check_immediately: bool,
     on_change: impl Fn(FileDoc),
 ) {
-    let mut pending = Pending::None;
+    let mut pending = if check_immediately {
+        handle_settled(&path, &mut last_hash, &on_change, true)
+    } else {
+        Pending::None
+    };
 
     loop {
         match pending {
@@ -224,5 +244,55 @@ fn map_notify_error(path: &Path, err: notify::Error) -> CoreError {
         notify::ErrorKind::PathNotFound => CoreError::NotFound(path.to_path_buf()),
         notify::ErrorKind::Io(io_err) => map_path_io_error(path, io_err),
         _ => CoreError::Io(std::io::Error::other(err)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use notify::event::{DataChange, Flag, ModifyKind};
+
+    #[test]
+    fn relevant_event_accepts_rescan_and_empty_path_events() {
+        let targets = vec![PathBuf::from("/tmp/dir/target.excalidraw")];
+
+        let rescan_other = Event::new(EventKind::Other).set_flag(Flag::Rescan);
+        assert!(rescan_other.need_rescan());
+        assert!(
+            is_relevant_event(&rescan_other, &targets),
+            "EventKind::Other with Flag::Rescan must trigger a check"
+        );
+
+        let rescan_unrelated_path = Event::new(EventKind::Other)
+            .set_flag(Flag::Rescan)
+            .add_path(PathBuf::from("/tmp/dir/other.excalidraw"));
+        assert!(
+            is_relevant_event(&rescan_unrelated_path, &targets),
+            "rescan event with unrelated path must still trigger a check"
+        );
+
+        let no_paths_any = Event::new(EventKind::Any);
+        assert!(
+            is_relevant_event(&no_paths_any, &targets),
+            "event with no paths must trigger a check"
+        );
+
+        let no_paths_modify = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)));
+        assert!(
+            is_relevant_event(&no_paths_modify, &targets),
+            "modify event with no paths must trigger a check"
+        );
+
+        let unrelated_modify = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)))
+            .add_path(PathBuf::from("/tmp/dir/other.excalidraw"));
+        assert!(!is_relevant_event(&unrelated_modify, &targets));
+
+        let target_read = Event::new(EventKind::Access(AccessKind::Read))
+            .add_path(PathBuf::from("/tmp/dir/target.excalidraw"));
+        assert!(!is_relevant_event(&target_read, &targets));
+
+        let target_modify = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)))
+            .add_path(PathBuf::from("/tmp/dir/target.excalidraw"));
+        assert!(is_relevant_event(&target_modify, &targets));
     }
 }
