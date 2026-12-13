@@ -1,0 +1,178 @@
+# excal on Oxreact (primary host)
+
+Runs the shared frontend in `app/` on Oxreact (V8 + wgpu/Vello, no WebView)
+with a native Rust module, `excal`, built on `crates/excal-core`. One
+process, many windows: each window is its own document. The feasibility
+spike in `spike/` stays as reference; its findings are in
+`docs/oxreact-findings.md`.
+
+## Layout
+
+```
+oxreact.config.ts   name `excal`, .excalidraw association (single instance + argv), native module
+package.json        build scripts; @oxreact/cli pinned to 0.6.1 exactly
+native/             Rust crate `excal-oxreact-native`, module `excal`
+  src/lib.rs        commands: open, save, watch, unwatch, pick_open, pick_save,
+                    open_window, scratch_path, close_ready, watch_id
+  src/windows.rs    open-or-focus, second launch, startup claim, close handshake
+  src/registry.rs   per-window slot: handle, document held, its one Watcher
+  src/paths.rs      document key, window label, page URL
+  src/scratch.rs    $XDG_DATA_HOME/excal/scratch paths
+bench/              test-control harness, live checks, measurements, headless compositor
+evidence/           results of the live checks and measurements on athens
+```
+
+The page side is `app/src/host/oxreact.ts`. `app/src/host/index.ts` picks it
+when `globalThis[Symbol.for("oxreact.native")]` exists and lists the `excal`
+module.
+
+## Build
+
+Requirements on athens: Node 25, system cargo 1.99 (Oxreact asks rustup for
+1.98.1; without rustup the system cargo builds it), clang, pkg-config,
+fontconfig headers, a Vulkan driver, about 3 GB free for `target/`.
+
+```sh
+cd app && npm ci && cd ..                  # app/ owns React and Excalidraw
+cd hosts/oxreact && npm ci
+CARGO_BUILD_JOBS=8 npm run build           # web build + runtime + pack, then sync
+./dist/excal -- /abs/path/drawing.excalidraw
+```
+
+Output: `dist/excal` (one ELF, about 106 MiB) and
+`dist/installers/excal-0.1.0-x86_64.AppImage` (about 52 MB). The first build
+compiles the runtime with LTO (4 min 40 s on athens). After a change to
+`native/` it relinks in about 1 min 10 s; a web-only change packs in seconds.
+
+`npm run build:web` runs app/'s own `npm run build` (fonts copied, same
+vite config) with its output redirected to `hosts/oxreact/web/`.
+
+Tests: `npm test` here (cargo test of the native crate), and in `app/`
+`npm test`, which includes `src/host/oxreact.test.ts`.
+
+## Launching
+
+- The `--` is required: `excal -- file.excalidraw`. Without it the first
+  operand is read as a pack to run. The AppImage's `.desktop` entry already
+  says `Exec=AppRun -- %U` and declares `application/vnd.excalidraw+json`
+  for `*.excalidraw`.
+- The file association makes the app single instance. A second
+  `excal -- b.excalidraw` hands its path to the running process (7 to 16 ms)
+  and exits 0; the running process opens a window for `b`.
+- If the file is already open in a window, that window gets a focus request
+  instead of a duplicate window. Which window holds which file is tracked by
+  what each window watches, not by window labels, so a window that did Save
+  As no longer counts as holding its first file. Two launches of one file in
+  a row open one window. Same for `open_window` from the page
+  (Ctrl+O). The document key is the canonical path, so a relative path or a
+  symlink of an open file also focuses.
+
+## How the host works
+
+- Each command runs with the `App` of the calling window. `watch` creates an
+  `excal_core::Watcher` whose callback emits `excal:file-changed` to that
+  window only (`Window::emit`). A window has at most one watcher: a new
+  `watch` replaces it, `unwatch` with a stale id does nothing, and the page
+  sends watch/unwatch in call order.
+- Windows the host opens load `/?path=<file>` or `/?w=1` (empty). The
+  primary window has no query and reads the launch argv.
+- Close: the close button calls `on_close_requested`, which keeps the window
+  open, emits `excal:close-requested` to that window, and starts a 3 s timer.
+  The page runs the app's close handler (flush), then calls `close_ready`,
+  which drops the window's watcher and closes it. The timer closes the window
+  anyway if the page does not answer. Other windows are not touched; the
+  process exits when the last window closes.
+- Scratch files: `scratch_path` creates `$XDG_DATA_HOME/excal/scratch`
+  (default `~/.local/share`), never the file, and adds `-2`, `-3`, ... on a
+  collision on disk or within the process.
+- Opening windows uses a live window's handle, so it keeps working after the
+  primary window has closed.
+
+## Workspace
+
+`native/Cargo.toml` has its own empty `[workspace]` table instead of joining
+the root workspace. `oxreact build` links the crate into a runtime workspace
+it generates, with its own `--locked` lockfile; as a root member,
+oxreact-native and its tree would enter the root `Cargo.lock` next to Tauri
+for no benefit, and `cargo build -p excal-tauri` would have to resolve it.
+With the table, `cargo test` here uses `native/Cargo.lock` and the root
+workspace stays as it was.
+
+## Live checks and measurements
+
+The GNOME session on athens was locked, which withholds frame callbacks, so
+everything ran in a headless nested mutter on the real GPU
+(`bench/headless-mutter.sh`: own Wayland display, no X11, own D-Bus). No
+input reached the desktop.
+
+```sh
+npm run build:bench   # app/ + bench shim, developer hooks -> dist/excal-bench
+F=../../bench/fixtures/synthetic-663.excalidraw   # read only; scripts work on temp copies
+bench/headless-mutter.sh node bench/drive.mjs dist/excal-bench $F /tmp/excal-evidence
+bench/headless-mutter.sh node bench/measure.mjs startup dist/excal-bench $F 3
+bench/headless-mutter.sh node bench/measure.mjs multi   dist/excal-bench $F 3
+bench/headless-mutter.sh node bench/measure.mjs launch  dist/excal-bench $F
+```
+
+The bench build differs from `dist/excal` in one way: a Vite plugin
+(`bench/vite.bench.config.ts`) swaps `@excalidraw/excalidraw` for
+`bench/excalidraw-bench-shim.tsx`, which wraps `<Excalidraw>` to print
+`EXCAL onchange-scene {ms, elements}` and expose the editor API to
+test-control. `app/` has no bench code.
+
+`drive.mjs` passed 14/14 on athens (`evidence/drive-results.json`):
+
+- the primary window loads the argv file; an external atomic rewrite reloads it
+- `open_window` opens B in a second window of the same process
+- opening A or B again focuses its window, no duplicate
+- each window owns its own watcher
+- isolation: edit A with the R key and a drag, B stays clean; Ctrl+S saves
+  A, B's file is untouched; rewrite B from outside, only B reloads
+- copy in A, paste in B (see Clipboard)
+- close with unsaved edits saves, then closes only that window (about 100 ms)
+- an empty window autosaves its first shape to a scratch file
+- after the primary window closes, another window still opens windows
+- after Save As from C to D, opening C opens a new window and opening D
+  focuses the window that holds it
+
+`close-hung.mjs` (`evidence/close-hung-results.json`): a page busy for 8 s
+cannot answer the close request; its window closes 3017 ms after the
+request and the other window stays.
+
+Numbers (`evidence/measurements.txt`, median of 3, synthetic-663):
+
+| | app/ on Oxreact | spike frontend, same runtime, same day |
+| --- | --- | --- |
+| Launch to first onChange | 407 ms | 422 ms |
+| RSS, 1 window (whole tree) | 411 to 417 MiB | 436 to 438 MiB |
+| RSS, 3 windows, one process | 541 MiB | 589 MiB |
+
+The spike reported 287 MiB and 445 MiB on its day. Its own frontend,
+packed on this runtime and measured with the same script today, gives
+436 to 438 MiB, so the gap is the environment of the run, not app/.
+Compare RSS only within one session.
+
+## Clipboard
+
+A real Ctrl+C / Ctrl+V between two windows goes through the system
+clipboard (arboard), which keeps only `text/plain`, `text/html` and
+`image/png`. Excalidraw's copy puts its JSON in `text/plain` too, so the
+paste works (checked through test-control with the clipboard reduced to
+those types). Test-control's in-memory clipboard keeps every type, and
+there the paste does nothing: Oxreact turns the custom
+`application/vnd.excalidraw.clipboard+json` type into a File item. That is
+an Oxreact bug, drafted in `docs/oxreact-upstream-issue.md` (not filed). No
+workaround on our side is needed while the system clipboard drops custom
+types.
+
+## Known limits
+
+- Focus on GNOME Wayland is not verified. Oxreact's `focus()` is winit's
+  `focus_window`, which sends no activation token on Wayland, and GNOME may
+  answer with an "excal is ready" notice instead of raising the window. In
+  the nested compositor the focus request started a notification daemon,
+  which points that way. The duplicate is avoided either way.
+- One process holds every window: a crash closes all open drawings.
+  Autosave runs 1.5 s after each change.
+- `oxreact dev` with the native module was not tried (it builds a second,
+  dev-profile runtime).
