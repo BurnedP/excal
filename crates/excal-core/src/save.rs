@@ -76,9 +76,8 @@ fn inspect_existing(
     let Some(expected) = expected_hash else {
         return match fs::metadata(target) {
             Ok(meta) => {
-                let perms = meta.permissions();
-                ensure_writable(&perms)?;
-                Ok(Some(perms))
+                ensure_writable(target, &meta)?;
+                Ok(Some(meta.permissions()))
             }
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
             Err(err) => Err(CoreError::Io(err)),
@@ -94,8 +93,8 @@ fn inspect_existing(
     };
 
     let meta = file.metadata()?;
+    ensure_writable(target, &meta)?;
     let perms = meta.permissions();
-    ensure_writable(&perms)?;
 
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
@@ -119,9 +118,14 @@ fn inspect_existing(
 }
 
 #[cfg(unix)]
-fn ensure_writable(perms: &Permissions) -> Result<(), CoreError> {
-    use std::os::unix::fs::PermissionsExt;
-    if perms.mode() & 0o200 == 0 {
+fn may_replace(file_uid: u32, euid: u32, writable: bool) -> Result<(), CoreError> {
+    if file_uid != euid {
+        return Err(CoreError::Io(std::io::Error::new(
+            ErrorKind::PermissionDenied,
+            "file is owned by another user",
+        )));
+    }
+    if !writable {
         return Err(CoreError::Io(std::io::Error::new(
             ErrorKind::PermissionDenied,
             "file is read-only",
@@ -130,9 +134,38 @@ fn ensure_writable(perms: &Permissions) -> Result<(), CoreError> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn is_writable(target: &Path) -> Result<bool, CoreError> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_path = CString::new(target.as_os_str().as_bytes())
+        .map_err(|_| CoreError::Invalid("path contains NUL byte".into()))?;
+    // SAFETY: `c_path` is a valid NUL-terminated C string for the duration of the call.
+    let rc = unsafe { libc::access(c_path.as_ptr(), libc::W_OK) };
+    if rc == 0 {
+        return Ok(true);
+    }
+    let err = std::io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::EACCES | libc::EROFS | libc::EPERM) => Ok(false),
+        _ => Err(CoreError::Io(err)),
+    }
+}
+
+#[cfg(unix)]
+fn ensure_writable(target: &Path, meta: &fs::Metadata) -> Result<(), CoreError> {
+    use std::os::unix::fs::MetadataExt;
+    let file_uid = meta.uid();
+    // SAFETY: `geteuid` takes no arguments and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    let writable = is_writable(target)?;
+    may_replace(file_uid, euid, writable)
+}
+
 #[cfg(not(unix))]
-fn ensure_writable(perms: &Permissions) -> Result<(), CoreError> {
-    if perms.readonly() {
+fn ensure_writable(_target: &Path, meta: &fs::Metadata) -> Result<(), CoreError> {
+    if meta.permissions().readonly() {
         return Err(CoreError::Io(std::io::Error::new(
             ErrorKind::PermissionDenied,
             "file is read-only",
@@ -235,5 +268,31 @@ mod tests {
             .collect();
         entries.sort();
         assert_eq!(entries, vec!["race.excalidraw"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn may_replace_refuses_foreign_owner_and_readonly_files() {
+        assert!(may_replace(1000, 1000, true).is_ok());
+
+        let readonly = may_replace(1000, 1000, false).expect_err("readonly must fail");
+        match readonly {
+            CoreError::Io(err) => {
+                assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+                assert_eq!(err.to_string(), "file is read-only");
+            }
+            other => panic!("expected Io(PermissionDenied), got {other:?}"),
+        }
+
+        for writable in [true, false] {
+            let foreign = may_replace(1001, 1000, writable).expect_err("foreign uid must fail");
+            match foreign {
+                CoreError::Io(err) => {
+                    assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+                    assert_eq!(err.to_string(), "file is owned by another user");
+                }
+                other => panic!("expected Io(PermissionDenied), got {other:?}"),
+            }
+        }
     }
 }

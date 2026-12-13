@@ -346,6 +346,40 @@ fn save_readonly_file_returns_permission_denied() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("restore writable");
 }
 
+#[cfg(unix)]
+#[test]
+fn save_through_symlink_to_readonly_target_returns_permission_denied() {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let target_dir = tempdir().expect("target tempdir");
+    let link_dir = tempdir().expect("link tempdir");
+    let real_path = target_dir.path().join("readonly.excalidraw");
+    let link_path = link_dir.path().join("link.excalidraw");
+
+    let original = fixture("locked");
+    fs::write(&real_path, &original).expect("write original");
+    fs::set_permissions(&real_path, fs::Permissions::from_mode(0o444)).expect("chmod 444");
+    symlink(&real_path, &link_path).expect("create symlink");
+
+    let err = save(&link_path, &fixture("edit"), Some(&hash(&original)))
+        .expect_err("expected PermissionDenied");
+    match err {
+        CoreError::Io(io_err) => {
+            assert_eq!(io_err.kind(), ErrorKind::PermissionDenied);
+            assert_eq!(io_err.to_string(), "file is read-only");
+        }
+        other => panic!("expected Io(PermissionDenied), got {other:?}"),
+    }
+
+    assert_eq!(
+        fs::read_to_string(&real_path).expect("read target"),
+        original
+    );
+    assert_eq!(dir_entries(target_dir.path()), vec!["readonly.excalidraw"]);
+    fs::set_permissions(&real_path, fs::Permissions::from_mode(0o644)).expect("restore writable");
+}
+
 #[test]
 fn save_non_utf8_disk_file_returns_invalid_instead_of_conflict() {
     let dir = tempdir().expect("tempdir");
