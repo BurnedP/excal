@@ -4,7 +4,9 @@ import {
   activeError,
   assignScratchPath,
   bootFailed,
+  canSaveHereAgain,
   closeSaveFailed,
+  closeVetoFailed,
   createInitialDocState,
   edited,
   externalChange,
@@ -14,6 +16,7 @@ import {
   loadFromDisk,
   resolveExternalReload,
   retryTarget,
+  saveAsExpectedHash,
   saveFailed,
   saveStarted,
   saveSucceeded,
@@ -279,7 +282,7 @@ describe("doc state machine", () => {
   it("keepMine never changes state.path", () => {
     const dirty = edited(loaded(makeDoc({ path: "/current.excalidraw", hash: "h1" }), 1), 2);
     const otherPathDisk = makeDoc({ path: "/other.excalidraw", hash: "h-disk" });
-    const { state: conflicted } = externalChange(dirty, otherPathDisk);
+    const conflicted = { ...dirty, status: "conflict" as const, pendingDiskDoc: otherPathDisk };
 
     const kept = keepMine(conflicted, otherPathDisk);
     expect(kept.path).toBe("/current.excalidraw");
@@ -431,5 +434,122 @@ describe("doc state machine", () => {
     const closeFailed = closeSaveFailed(withScratch, "disk full");
     expect(closeFailed.error).toBe("Couldn't save: disk full");
     expect(closeFailed.errorKind).toBe("CloseFailed");
+
+    // closeVetoFailed sets the close bar state with the exact warning message
+    const vetoFailed = closeVetoFailed(
+      withScratch,
+      "Window may close in 10 s: could not cancel the close",
+    );
+    expect(vetoFailed.error).toBe(
+      "Window may close in 10 s: could not cancel the close",
+    );
+    expect(vetoFailed.errorKind).toBe("CloseFailed");
+  });
+
+  // N1: NotFound followed by externalChange clears NotFound and gates Save here again
+  it("clears NotFound errorKind and error when externalChange transitions into conflict", () => {
+    const opened = loaded(makeDoc({ path: "/repo/arch.excalidraw", hash: "H0" }), 1);
+    const dirty = edited(opened, 2);
+    const notFound = saveFailed(
+      saveStarted(dirty),
+      new HostError("NotFound", "file gone"),
+    );
+    expect(notFound.errorKind).toBe("NotFound");
+    expect(notFound.error).toBe("This file was moved or deleted.");
+
+    const restored = makeDoc({ path: "/repo/arch.excalidraw", hash: "H1", mtimeMs: 3000 });
+    const res = externalChange(notFound, restored);
+    expect(res.action).toBe("prompt");
+    expect(res.state.status).toBe("conflict");
+    expect(res.state.pendingDiskDoc).toEqual(restored);
+    expect(res.state.errorKind).toBeNull();
+    expect(res.state.error).toBeNull();
+  });
+
+  it("canSaveHereAgain allows saving only when errorKind is NotFound and status is not conflict", () => {
+    const opened = loaded(makeDoc({ path: "/repo/arch.excalidraw", hash: "H0" }), 1);
+    const dirty = edited(opened, 2);
+    const notFound = saveFailed(
+      saveStarted(dirty),
+      new HostError("NotFound", "file gone"),
+    );
+    expect(canSaveHereAgain(notFound)).toBe(true);
+    expect(canSaveHereAgain(opened)).toBe(false);
+    expect(canSaveHereAgain(dirty)).toBe(false);
+    expect(canSaveHereAgain({ ...notFound, status: "conflict" })).toBe(false);
+    expect(canSaveHereAgain({ ...notFound, status: "saving" })).toBe(false);
+    expect(canSaveHereAgain(saveFailed(saveStarted(dirty), new HostError("Io", "disk full")))).toBe(
+      false,
+    );
+    expect(canSaveHereAgain(closeSaveFailed(dirty, "disk full"))).toBe(false);
+  });
+
+  // N3: Save as onto same path keeps conflict check; saveSucceeded preserves same-path conflict across saveStarted
+  it("saveAsExpectedHash returns lastKnownHash for same path and null for a different path", () => {
+    const untitled = createInitialDocState(0);
+    expect(saveAsExpectedHash(untitled, "/repo/a.excalidraw")).toBeNull();
+
+    const opened = loaded(makeDoc({ path: "/repo/a.excalidraw", hash: "h1" }), 1);
+    const dirty = edited(opened, 2);
+    const { state: conflicted } = externalChange(
+      dirty,
+      makeDoc({ path: "/repo/a.excalidraw", hash: "h-ext" }),
+    );
+    expect(saveAsExpectedHash(conflicted, "/repo/a.excalidraw")).toBe("h1");
+    expect(saveAsExpectedHash(conflicted, "/repo/b.excalidraw")).toBeNull();
+  });
+
+  it("preserves conflict across saveStarted -> saveSucceeded on the same path and resolves on a different path", () => {
+    const dirty = edited(loaded(makeDoc({ path: "/repo/a.excalidraw", hash: "h1" }), 1), 2);
+    const extDoc = makeDoc({ path: "/repo/a.excalidraw", hash: "h-ext" });
+    const { state: conflicted } = externalChange(dirty, extDoc);
+    const saving = saveStarted(conflicted);
+    expect(saving.status).toBe("saving");
+    expect(saving.pendingDiskDoc).toEqual(extDoc);
+
+    const afterSamePath = saveSucceeded(
+      saving,
+      makeDoc({ path: "/repo/a.excalidraw", hash: "h-mine" }),
+      2,
+    );
+    expect(afterSamePath.status).toBe("conflict");
+    expect(afterSamePath.pendingDiskDoc).toEqual(extDoc);
+    expect(afterSamePath.lastKnownHash).toBe("h-mine");
+
+    const afterOtherPath = saveSucceeded(
+      saving,
+      makeDoc({ path: "/repo/b.excalidraw", hash: "h-new" }),
+      2,
+    );
+    expect(afterOtherPath.status).toBe("clean");
+    expect(afterOtherPath.path).toBe("/repo/b.excalidraw");
+    expect(afterOtherPath.pendingDiskDoc).toBeNull();
+    expect(afterOtherPath.lastKnownHash).toBe("h-new");
+  });
+
+  // N5: Late watch events for a different path are ignored
+  it("ignores externalChange whose path differs from the current document path", () => {
+    const clean = loaded(makeDoc({ path: "/new.excalidraw", hash: "h-new" }), 1);
+    const lateOldDoc = makeDoc({ path: "/old.excalidraw", hash: "h-old-2", mtimeMs: 9000 });
+
+    const cleanRes = externalChange(clean, lateOldDoc);
+    expect(cleanRes.action).toBe("ignore");
+    expect(cleanRes.state).toBe(clean);
+
+    const dirty = edited(clean, 2);
+    const dirtyRes = externalChange(dirty, lateOldDoc);
+    expect(dirtyRes.action).toBe("ignore");
+    expect(dirtyRes.state).toBe(dirty);
+
+    const untitled = createInitialDocState(0);
+    const untitledRes = externalChange(untitled, lateOldDoc);
+    expect(untitledRes.action).toBe("ignore");
+    expect(untitledRes.state).toBe(untitled);
+
+    const reloadRes = resolveExternalReload(clean, lateOldDoc, () => {
+      throw new Error("should not parse other-path event");
+    });
+    expect(reloadRes.action).toBe("ignore");
+    expect(reloadRes.state).toBe(clean);
   });
 });

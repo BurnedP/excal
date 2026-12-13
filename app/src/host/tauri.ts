@@ -1,3 +1,4 @@
+import { sendCloseVetoWithRetry } from "./closeVeto";
 import { HostError, type FileDoc, type Host, type HostErrorKind } from "./types";
 
 interface TauriEvent<T> {
@@ -88,7 +89,11 @@ function getTauriGlobal(): TauriGlobal {
 
 export function createTauriHost(tauriOverride?: TauriGlobal): Host {
   const tauri = tauriOverride ?? getTauriGlobal();
-  const closeHandlers = new Set<() => Promise<boolean>>();
+  interface CloseEntry {
+    readonly handler: () => Promise<boolean>;
+    readonly onVetoFailed?: (message: string) => void;
+  }
+  const closeHandlers = new Set<CloseEntry>();
   let closeInFlight = false;
   let watchGeneration = 0;
 
@@ -109,7 +114,7 @@ export function createTauriHost(tauriOverride?: TauriGlobal): Host {
       closeInFlight = true;
       const snapshot = Array.from(closeHandlers);
       void Promise.allSettled(
-        snapshot.map((handler) => Promise.resolve().then(() => handler())),
+        snapshot.map((entry) => Promise.resolve().then(() => entry.handler())),
       ).then((results) => {
         const ok = results.every(
           (result) => result.status === "fulfilled" && result.value === true,
@@ -120,7 +125,14 @@ export function createTauriHost(tauriOverride?: TauriGlobal): Host {
           });
         } else {
           closeInFlight = false;
-          void tauri.core.invoke("close_veto").catch(() => {});
+          void sendCloseVetoWithRetry(
+            () => tauri.core.invoke("close_veto"),
+            (message) => {
+              for (const entry of Array.from(closeHandlers)) {
+                entry.onVetoFailed?.(message);
+              }
+            },
+          );
         }
       });
     })
@@ -206,10 +218,14 @@ export function createTauriHost(tauriOverride?: TauriGlobal): Host {
       return invokeCommand<string>("scratch_path");
     },
 
-    onCloseRequested(handler: () => Promise<boolean>): () => void {
-      closeHandlers.add(handler);
+    onCloseRequested(
+      handler: () => Promise<boolean>,
+      onVetoFailed?: (message: string) => void,
+    ): () => void {
+      const entry: CloseEntry = { handler, onVetoFailed };
+      closeHandlers.add(entry);
       return () => {
-        closeHandlers.delete(handler);
+        closeHandlers.delete(entry);
       };
     },
 

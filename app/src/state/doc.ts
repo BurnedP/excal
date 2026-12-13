@@ -145,7 +145,6 @@ export function saveSucceeded(
   sceneVersion: number,
 ): DocState {
   const samePathConflict =
-    state.status === "conflict" &&
     state.pendingDiskDoc !== null &&
     state.pendingDiskDoc.path === doc.path &&
     state.pendingDiskDoc.hash !== doc.hash;
@@ -156,6 +155,7 @@ export function saveSucceeded(
       path: doc.path,
       lastKnownHash: doc.hash,
       savedSceneVersion: sceneVersion,
+      status: "conflict",
       error: null,
       errorKind: null,
       bootError: null,
@@ -214,10 +214,22 @@ export function closeSaveFailed(state: DocState, reason: string): DocState {
   };
 }
 
+export function closeVetoFailed(state: DocState, message: string): DocState {
+  return {
+    ...state,
+    error: message,
+    errorKind: "CloseFailed",
+  };
+}
+
 export function externalChange(
   state: DocState,
   doc: FileDoc,
 ): ExternalChangeResult {
+  if (state.path !== doc.path) {
+    return { state, action: "ignore" };
+  }
+
   if (state.lastKnownHash !== null && doc.hash === state.lastKnownHash) {
     if (state.status === "conflict") {
       return {
@@ -253,6 +265,8 @@ export function externalChange(
       ...state,
       status: "conflict",
       pendingDiskDoc: doc,
+      error: null,
+      errorKind: null,
     },
     action: "prompt",
   };
@@ -358,6 +372,23 @@ export function shouldAutosave(state: DocState): boolean {
     state.status === "dirty" &&
     state.errorKind !== "NotFound"
   );
+}
+
+export function canSaveHereAgain(state: DocState): boolean {
+  return (
+    state.status !== "conflict" &&
+    state.status !== "saving" &&
+    state.errorKind === "NotFound"
+  );
+}
+
+export function saveAsExpectedHash(
+  state: DocState,
+  targetPath: string,
+): string | null {
+  return state.path !== null && targetPath === state.path
+    ? state.lastKnownHash
+    : null;
 }
 
 export function activeError(state: DocState): string | null {
