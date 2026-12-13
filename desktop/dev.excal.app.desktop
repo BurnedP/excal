@@ -10,5 +10,6 @@ Terminal=false
 Categories=Graphics;VectorGraphics;
 MimeType=application/vnd.excalidraw+json;
 StartupNotify=true
-# TODO: confirm StartupWMClass matches the Wayland app_id / X11 WM_CLASS reported by the built Oxreact host.
-StartupWMClass=excal
+# Must equal the window's Wayland app_id, which Oxreact takes from `identifier` in hosts/oxreact/oxreact.config.ts.
+# GNOME pairs a window with its launcher by this name; a mismatch shows a generic icon in the dock.
+StartupWMClass=dev.excal.app

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 readonly APP_NAME="excal"
-readonly DESKTOP_ID="excal.desktop"
+readonly DESKTOP_ID="dev.excal.app.desktop"
 readonly MIME_TYPE="application/vnd.excalidraw+json"
 readonly MIME_XML_NAME="excal-mime.xml"
 readonly ICON_SIZES=(48 128 256 512)

@@ -25,13 +25,13 @@ Preview every action without touching the filesystem:
 Assuming default XDG directories (`XDG_DATA_HOME=~/.local/share`, `XDG_CONFIG_HOME=~/.config`):
 
 - `~/.local/bin/excal` - executable binary (`Exec=excal -- %F`; the Oxreact runtime requires the `--` separator)
-- `~/.local/share/applications/excal.desktop` - application launcher and file association entry
+- `~/.local/share/applications/dev.excal.app.desktop` - application launcher and file association entry
 - `~/.local/share/mime/packages/excal-mime.xml` - shared-mime-info definition for `application/vnd.excalidraw+json` (`*.excalidraw`, weight 60, subclass of `application/json`)
 - `~/.local/share/icons/hicolor/scalable/apps/excal.svg` - scalable app icon
 - `~/.local/share/icons/hicolor/{48x48,128x128,256x256,512x512}/apps/excal.png` - raster icon renders
 - `~/.local/share/excal/install-manifest.txt` - record of installed paths and the previous default handler for `application/vnd.excalidraw+json`
 
-After copying files, `install.sh` refreshes the user desktop, MIME, and hicolor icon caches (`update-desktop-database`, `update-mime-database`, and `gtk-update-icon-cache` if present) and sets `excal.desktop` as the default handler via `xdg-mime default`.
+After copying files, `install.sh` refreshes the user desktop, MIME, and hicolor icon caches (`update-desktop-database`, `update-mime-database`, and `gtk-update-icon-cache` if present) and sets `dev.excal.app.desktop` as the default handler via `xdg-mime default`.
 
 Make sure `~/.local/bin` is on your session `PATH` so desktop launches resolve `excal`.
 
@@ -51,5 +51,5 @@ Preview what uninstall will remove:
 
 ## Notes
 
-- `StartupWMClass` in `desktop/excal.desktop` has a `TODO` comment until the final Oxreact binary confirms the Wayland `app_id` / X11 `WM_CLASS` it reports.
+- The desktop file is named after the window's Wayland `app_id` (`dev.excal.app`, the `identifier` in `hosts/oxreact/oxreact.config.ts`). GNOME pairs windows with launchers by that name. If you change the identifier, rename this file to match, or the dock shows a generic icon.
 - `excal-mime.xml` defines `application/vnd.excalidraw+json` locally because `shared-mime-info` ships no system MIME type for `*.excalidraw`.
