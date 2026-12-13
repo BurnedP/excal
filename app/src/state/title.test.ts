@@ -2,25 +2,38 @@ import { describe, expect, it } from "vitest";
 import { isScratchPath, suggestSaveFileName, windowTitle } from "./title";
 
 describe("isScratchPath", () => {
-  it("recognizes /scratch/ and /excal/scratch/ path segments", () => {
+  it("recognizes only /excal/scratch/untitled- and web /scratch/untitled- paths", () => {
     expect(isScratchPath("/scratch/untitled-20261213-160500.excalidraw")).toBe(
       true,
     );
     expect(
       isScratchPath(
-        "/home/user/.local/share/excal/scratch/untitled-20261213-160500.excalidraw",
+        "/home/user/.local/share/excal/scratch/untitled-20261213-160500-4211-a1b2.excalidraw",
       ),
     ).toBe(true);
-    expect(isScratchPath("/tmp/scratch/draft.excalidraw")).toBe(true);
+    expect(
+      isScratchPath(
+        "C:\\Users\\u\\AppData\\Local\\excal\\scratch\\untitled-20261213-160500.excalidraw",
+      ),
+    ).toBe(true);
   });
 
-  it("rejects non-scratch paths and partial segment names", () => {
+  it("rejects non-scratch paths, arbitrary /scratch/ folders, and non-untitled files", () => {
     expect(isScratchPath(null)).toBe(false);
     expect(isScratchPath("")).toBe(false);
     expect(isScratchPath("/home/user/docs/arch.excalidraw")).toBe(false);
     expect(isScratchPath("/home/user/scratchpad/arch.excalidraw")).toBe(false);
     expect(isScratchPath("/home/user/my-scratch.excalidraw")).toBe(false);
     expect(isScratchPath("/home/user/excal/scratch.excalidraw")).toBe(false);
+    expect(isScratchPath("/tmp/scratch/draft.excalidraw")).toBe(false);
+    expect(isScratchPath("/home/user/scratch/untitled-20261213-160500.excalidraw")).toBe(
+      false,
+    );
+    expect(isScratchPath("/home/user/.local/share/excal/scratch/draft.excalidraw")).toBe(
+      false,
+    );
+    expect(isScratchPath("/scratch/draft.excalidraw")).toBe(false);
+    expect(isScratchPath("/scratch/untitled-dir/file.excalidraw")).toBe(false);
   });
 });
 

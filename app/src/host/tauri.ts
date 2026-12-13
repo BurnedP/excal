@@ -88,7 +88,7 @@ function getTauriGlobal(): TauriGlobal {
 
 export function createTauriHost(tauriOverride?: TauriGlobal): Host {
   const tauri = tauriOverride ?? getTauriGlobal();
-  const closeHandlers = new Set<() => Promise<void>>();
+  const closeHandlers = new Set<() => Promise<boolean>>();
   let closeInFlight = false;
   let watchGeneration = 0;
 
@@ -110,8 +110,18 @@ export function createTauriHost(tauriOverride?: TauriGlobal): Host {
       const snapshot = Array.from(closeHandlers);
       void Promise.allSettled(
         snapshot.map((handler) => Promise.resolve().then(() => handler())),
-      ).finally(() => {
-        void tauri.core.invoke("close_ready").catch(() => {});
+      ).then((results) => {
+        const ok = results.every(
+          (result) => result.status === "fulfilled" && result.value === true,
+        );
+        if (ok) {
+          void tauri.core.invoke("close_ready").catch(() => {
+            closeInFlight = false;
+          });
+        } else {
+          closeInFlight = false;
+          void tauri.core.invoke("close_veto").catch(() => {});
+        }
       });
     })
     .catch(() => {});
@@ -136,7 +146,11 @@ export function createTauriHost(tauriOverride?: TauriGlobal): Host {
       return invokeCommand<FileDoc>("save", { path, contents, expectedHash });
     },
 
-    async watch(path: string, onChange: (doc: FileDoc) => void): Promise<() => void> {
+    async watch(
+      path: string,
+      knownHash: string | null,
+      onChange: (doc: FileDoc) => void,
+    ): Promise<() => void> {
       const generation = ++watchGeneration;
       let unlisten: TauriUnlistenFn;
       try {
@@ -148,7 +162,7 @@ export function createTauriHost(tauriOverride?: TauriGlobal): Host {
       }
 
       try {
-        await invokeCommand<void>("watch", { path });
+        await invokeCommand<void>("watch", { path, knownHash });
       } catch (err) {
         unlisten();
         throw err;
@@ -192,11 +206,15 @@ export function createTauriHost(tauriOverride?: TauriGlobal): Host {
       return invokeCommand<string>("scratch_path");
     },
 
-    onCloseRequested(handler: () => Promise<void>): () => void {
+    onCloseRequested(handler: () => Promise<boolean>): () => void {
       closeHandlers.add(handler);
       return () => {
         closeHandlers.delete(handler);
       };
+    },
+
+    async closeWindow(): Promise<void> {
+      await invokeCommand<void>("close_force");
     },
   };
 }

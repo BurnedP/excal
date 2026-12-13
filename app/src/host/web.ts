@@ -162,7 +162,11 @@ export function createWebHost(): Host {
       return storeDoc({ path, contents, hash, mtimeMs: Date.now() }, true);
     },
 
-    async watch(path: string, onChange: (doc: FileDoc) => void): Promise<() => void> {
+    async watch(
+      path: string,
+      knownHash: string | null,
+      onChange: (doc: FileDoc) => void,
+    ): Promise<() => void> {
       let listeners = watchers.get(path);
       if (!listeners) {
         listeners = new Set();
@@ -174,7 +178,21 @@ export function createWebHost(): Host {
         window.__excalSimulateExternalChange = simulateExternalChange;
       }
 
+      let stopped = false;
+      if (knownHash !== null) {
+        const current = getStoredDoc(path);
+        if (current && current.hash !== knownHash) {
+          queueMicrotask(() => {
+            if (!stopped) {
+              onChange({ ...current });
+            }
+          });
+        }
+      }
+
       return () => {
+        if (stopped) return;
+        stopped = true;
         const current = watchers.get(path);
         if (!current) return;
         current.delete(onChange);
@@ -229,20 +247,40 @@ export function createWebHost(): Host {
       return `${SCRATCH_PREFIX}untitled-${stamp}.excalidraw`;
     },
 
-    onCloseRequested(handler: () => Promise<void>): () => void {
+    onCloseRequested(handler: () => Promise<boolean>): () => void {
       if (
         typeof window === "undefined" ||
         typeof window.addEventListener !== "function"
       ) {
         return () => {};
       }
-      const listener = () => {
-        void handler();
+      const listener = (event?: Event) => {
+        const veto = () => {
+          event?.preventDefault?.();
+        };
+        try {
+          void Promise.resolve(handler()).then(
+            (ok) => {
+              if (!ok) veto();
+            },
+            () => {
+              veto();
+            },
+          );
+        } catch {
+          veto();
+        }
       };
       window.addEventListener("beforeunload", listener);
       return () => {
         window.removeEventListener("beforeunload", listener);
       };
+    },
+
+    async closeWindow(): Promise<void> {
+      if (typeof window !== "undefined" && typeof window.close === "function") {
+        window.close();
+      }
     },
   };
 }

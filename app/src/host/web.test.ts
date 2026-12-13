@@ -22,7 +22,7 @@ const UPDATED_JSON = JSON.stringify({
 
 describe("createWebHost", () => {
   const storage = new Map<string, string>();
-  const listeners = new Map<string, Set<() => void>>();
+  const listeners = new Map<string, Set<(event?: { preventDefault: () => void }) => void>>();
   const mockWindow = {
     location: {
       search: "?file=demo.excalidraw",
@@ -37,7 +37,8 @@ describe("createWebHost", () => {
     },
     prompt: vi.fn(),
     open: vi.fn(),
-    addEventListener: vi.fn((event: string, fn: () => void) => {
+    close: vi.fn(),
+    addEventListener: vi.fn((event: string, fn: (event?: { preventDefault: () => void }) => void) => {
       let set = listeners.get(event);
       if (!set) {
         set = new Set();
@@ -45,7 +46,7 @@ describe("createWebHost", () => {
       }
       set.add(fn);
     }),
-    removeEventListener: vi.fn((event: string, fn: () => void) => {
+    removeEventListener: vi.fn((event: string, fn: (event?: { preventDefault: () => void }) => void) => {
       listeners.get(event)?.delete(fn);
     }),
     __excalSimulateExternalChange: undefined as
@@ -60,6 +61,7 @@ describe("createWebHost", () => {
     mockWindow.location.search = "?file=demo.excalidraw";
     mockWindow.prompt.mockReset();
     mockWindow.open.mockReset();
+    mockWindow.close.mockReset();
     mockWindow.addEventListener.mockClear();
     mockWindow.removeEventListener.mockClear();
     mockWindow.__excalSimulateExternalChange = undefined;
@@ -113,21 +115,24 @@ describe("createWebHost", () => {
     );
   });
 
-  it("delivers simulated external changes to watchers and stops after unsubscribe", async () => {
+  it("delivers simulated external changes and initial knownHash drift to watchers", async () => {
     const host = createWebHost();
+    const saved = await host.save("/fixtures/demo.excalidraw", SAMPLE_JSON, null);
     const received: FileDoc[] = [];
-    const unwatch = await host.watch("/fixtures/demo.excalidraw", (doc) => {
+    const unwatch = await host.watch("/fixtures/demo.excalidraw", "stale-hash", (doc) => {
       received.push(doc);
     });
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(received[0].hash).toBe(saved.hash);
 
     await mockWindow.__excalSimulateExternalChange!(UPDATED_JSON);
-    expect(received).toHaveLength(1);
-    expect(received[0].path).toBe("/fixtures/demo.excalidraw");
-    expect(received[0].contents).toBe(UPDATED_JSON);
+    expect(received).toHaveLength(2);
+    expect(received[1].path).toBe("/fixtures/demo.excalidraw");
+    expect(received[1].contents).toBe(UPDATED_JSON);
 
     unwatch();
     await mockWindow.__excalSimulateExternalChange!(SAMPLE_JSON);
-    expect(received).toHaveLength(1);
+    expect(received).toHaveLength(2);
   });
 
   it("sets document title and opens new windows", async () => {
@@ -159,9 +164,10 @@ describe("createWebHost", () => {
     expect(storage.size).toBe(0);
   });
 
-  it("hooks beforeunload in onCloseRequested and unsubscribes cleanly", () => {
+  it("hooks beforeunload in onCloseRequested, calls preventDefault on false, and calls window.close on closeWindow", async () => {
     const host = createWebHost();
-    const handler = vi.fn(async () => {});
+    let allowClose = false;
+    const handler = vi.fn(async () => allowClose);
 
     const unsubscribe = host.onCloseRequested(handler);
     expect(mockWindow.addEventListener).toHaveBeenCalledWith(
@@ -171,10 +177,25 @@ describe("createWebHost", () => {
 
     const registered = listeners.get("beforeunload");
     expect(registered?.size).toBe(1);
+    const vetoEvent = { preventDefault: vi.fn() };
     for (const fn of registered ?? []) {
-      fn();
+      fn(vetoEvent);
     }
     expect(handler).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(vetoEvent.preventDefault).toHaveBeenCalledTimes(1);
+    });
+
+    allowClose = true;
+    const allowEvent = { preventDefault: vi.fn() };
+    for (const fn of registered ?? []) {
+      fn(allowEvent);
+    }
+    await Promise.resolve();
+    expect(allowEvent.preventDefault).not.toHaveBeenCalled();
+
+    await host.closeWindow();
+    expect(mockWindow.close).toHaveBeenCalledTimes(1);
 
     unsubscribe();
     expect(mockWindow.removeEventListener).toHaveBeenCalledWith(

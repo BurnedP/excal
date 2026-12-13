@@ -8,17 +8,20 @@ import type {
 } from "@excalidraw/excalidraw/types";
 import { getHost } from "../host";
 import {
+  computeSceneVersion,
   EMPTY_SCENE_VERSION,
-  hashElementsVersion,
   parseExcalidrawScene,
   type ParsedScene,
 } from "../scene";
 import {
+  activeError,
   createInitialDocState,
   edited,
   isDocDirty,
   keepMine,
   loadFromDisk,
+  retryTarget,
+  shouldAutosave,
   syncSceneVersion,
   type DocState,
 } from "../state/doc";
@@ -108,6 +111,7 @@ export function useExcalDoc() {
     docStateRef,
     themeRef,
     updateDocState,
+    scheduleAutosave: persistence.scheduleAutosave,
     cancelAutosave: persistence.cancelAutosave,
     applySceneToEditor,
   });
@@ -115,9 +119,9 @@ export function useExcalDoc() {
   useCloseGuard({
     host,
     docStateRef,
+    updateDocState,
     cancelAutosave: persistence.cancelAutosave,
     waitForInFlightSave: persistence.waitForInFlightSave,
-    ensureScratchPath: persistence.ensureScratchPath,
     performSave: persistence.performSave,
     saveConflictCopy: persistence.saveConflictCopy,
   });
@@ -137,7 +141,7 @@ export function useExcalDoc() {
         saveTheme(appState.theme);
       }
 
-      const version = hashElementsVersion(elements);
+      const version = computeSceneVersion(elements, appState);
       if (hydratingInitialRef.current || applyingExternalRef.current) {
         hydratingInitialRef.current = false;
         applyingExternalRef.current = false;
@@ -153,7 +157,7 @@ export function useExcalDoc() {
         if (next.status === "dirty") {
           if (next.path === null) {
             void persistence.ensureScratchPath();
-          } else {
+          } else if (shouldAutosave(next)) {
             persistence.scheduleAutosave();
           }
         }
@@ -187,6 +191,7 @@ export function useExcalDoc() {
       updateDocState((prev) => ({
         ...prev,
         error: `Failed to load from disk: ${message}`,
+        errorKind: "Generic",
       }));
     }
   }, [applySceneToEditor, persistence, updateDocState]);
@@ -199,12 +204,17 @@ export function useExcalDoc() {
   }, [persistence, updateDocState]);
 
   const handleRetry = useCallback(() => {
-    if (boot.bootError !== null && boot.failedInitialPath !== null) {
-      void boot.loadInitialPath(boot.failedInitialPath);
+    const target = retryTarget(docStateRef.current);
+    if (target.kind === "reloadInitial") {
+      void boot.loadInitialPath(target.path);
       return;
     }
     void persistence.handleRetrySave();
   }, [boot, persistence]);
+
+  const handleDiscardAndClose = useCallback(() => {
+    void host.closeWindow();
+  }, [host]);
 
   const setApi = useCallback((api: ExcalidrawImperativeAPI | null) => {
     apiRef.current = api;
@@ -214,15 +224,17 @@ export function useExcalDoc() {
     booted: boot.booted,
     initialData: boot.initialData,
     docState,
-    activeError: docState.error ?? boot.bootError,
+    activeError: activeError(docState),
     setApi,
     handleExcalidrawChange,
     handleSave: persistence.handleSave,
     handleSaveAs: persistence.handleSaveAs,
+    handleSaveHereAgain: persistence.handleSaveHereAgain,
     handleOpenWindow,
     handleNewWindow,
     handleLoadFromDisk,
     handleKeepMine,
     handleRetry,
+    handleDiscardAndClose,
   };
 }
