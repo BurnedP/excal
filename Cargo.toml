@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/excal-core"]
+resolver = "2"
