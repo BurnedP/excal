@@ -65,6 +65,7 @@ describe("toHostError", () => {
 
 describe("isTauriRuntime", () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -87,6 +88,7 @@ describe("createTauriHost", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -227,5 +229,67 @@ describe("createTauriHost", () => {
       expect(invoke).toHaveBeenCalledWith("close_veto");
     });
     expect(invoke).not.toHaveBeenCalledWith("close_ready");
+  });
+
+  it("retries close_veto once after 100 ms when the first attempt rejects and succeeds on retry", async () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { tauri, invoke, emit } = makeMockTauri();
+      let vetoCalls = 0;
+      invoke.mockImplementation(async (cmd) => {
+        if (cmd === "close_veto") {
+          vetoCalls += 1;
+          if (vetoCalls === 1) throw new Error("ipc busy");
+        }
+      });
+      const host = createTauriHost(tauri);
+      const onVetoFailed = vi.fn();
+      host.onCloseRequested(async () => false, onVetoFailed);
+
+      await vi.advanceTimersByTimeAsync(0);
+      emit("excal://close-requested", null);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vetoCalls).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(99);
+      expect(vetoCalls).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(vetoCalls).toBe(2);
+      expect(onVetoFailed).not.toHaveBeenCalled();
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("logs and surfaces the close-veto failure message when close_veto rejects twice", async () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { tauri, invoke, emit } = makeMockTauri();
+      invoke.mockRejectedValue(new Error("ipc dead"));
+      const host = createTauriHost(tauri);
+      const onVetoFailed = vi.fn();
+      host.onCloseRequested(async () => false, onVetoFailed);
+
+      await vi.advanceTimersByTimeAsync(0);
+      emit("excal://close-requested", null);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(invoke.mock.calls.filter(([c]) => c === "close_veto")).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(invoke.mock.calls.filter(([c]) => c === "close_veto")).toHaveLength(2);
+      expect(onVetoFailed).toHaveBeenCalledWith(
+        "Window may close in 10 s: could not cancel the close",
+      );
+      expect(errorSpy).toHaveBeenCalledWith(
+        "Window may close in 10 s: could not cancel the close",
+        expect.anything(),
+      );
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

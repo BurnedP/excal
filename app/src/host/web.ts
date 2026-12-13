@@ -1,5 +1,5 @@
 import { HostError, type FileDoc, type Host } from "./types";
-import { formatTimestamp } from "../state/close";
+import { formatTimestamp, randomHex4 } from "../state/close";
 
 const STORAGE_PREFIX = "excal:file:";
 const FIXTURES_PREFIX = "/fixtures/";
@@ -66,7 +66,6 @@ function writeLocalStorageDoc(doc: FileDoc): void {
 export function createWebHost(): Host {
   const memoryStore = new Map<string, FileDoc>();
   const watchers = new Map<string, Set<(doc: FileDoc) => void>>();
-  let lastScratchStamp = "";
   let scratchSeq = 0;
 
   function getStoredDoc(path: string): FileDoc | null {
@@ -238,13 +237,9 @@ export function createWebHost(): Host {
 
     async scratchPath(): Promise<string> {
       const stamp = formatTimestamp(new Date());
-      if (stamp === lastScratchStamp) {
-        scratchSeq += 1;
-        return `${SCRATCH_PREFIX}untitled-${stamp}-${scratchSeq}.excalidraw`;
-      }
-      lastScratchStamp = stamp;
-      scratchSeq = 1;
-      return `${SCRATCH_PREFIX}untitled-${stamp}.excalidraw`;
+      scratchSeq += 1;
+      const suffix = randomHex4();
+      return `${SCRATCH_PREFIX}untitled-${stamp}-${scratchSeq}-${suffix}.excalidraw`;
     },
 
     onCloseRequested(handler: () => Promise<boolean>): () => void {

@@ -1,3 +1,4 @@
+import { sendCloseVetoWithRetry } from "./closeVeto";
 import { toHostError } from "./tauri";
 import type { FileDoc, Host } from "./types";
 
@@ -114,7 +115,11 @@ export function createOxreactHost(
   if (!native) {
     throw toHostError("Oxreact native API (Symbol.for(\"oxreact.native\")) is not available");
   }
-  const closeHandlers = new Set<() => Promise<boolean>>();
+  interface CloseEntry {
+    readonly handler: () => Promise<boolean>;
+    readonly onVetoFailed?: (message: string) => void;
+  }
+  const closeHandlers = new Set<CloseEntry>();
   let closeInFlight = false;
   // watch/unwatch reach Rust in call order, so the newest watch always wins.
   let watchQueue: Promise<unknown> = Promise.resolve();
@@ -138,13 +143,22 @@ export function createOxreactHost(
   }
 
   function sendCloseVeto(): void {
-    void call("close_veto").catch(() => undefined);
+    void sendCloseVetoWithRetry(
+      () => call("close_veto"),
+      (message) => {
+        for (const entry of Array.from(closeHandlers)) {
+          entry.onVetoFailed?.(message);
+        }
+      },
+    );
   }
 
   native.listen(CLOSE_REQUESTED_EVENT, () => {
     if (closeInFlight) return;
     closeInFlight = true;
-    const flushes = Array.from(closeHandlers, (handler) => Promise.resolve().then(handler));
+    const flushes = Array.from(closeHandlers, (entry) =>
+      Promise.resolve().then(entry.handler),
+    );
     void withTimeout(Promise.allSettled(flushes), CLOSE_GRACE_MS).then((outcome) => {
       if (outcome === CLOSE_TIMEOUT) {
         setTimeout(sendCloseReady, 0);
@@ -239,10 +253,14 @@ export function createOxreactHost(
       return call<string>("scratch_path");
     },
 
-    onCloseRequested(handler: () => Promise<boolean>): () => void {
-      closeHandlers.add(handler);
+    onCloseRequested(
+      handler: () => Promise<boolean>,
+      onVetoFailed?: (message: string) => void,
+    ): () => void {
+      const entry: CloseEntry = { handler, onVetoFailed };
+      closeHandlers.add(entry);
       return () => {
-        closeHandlers.delete(handler);
+        closeHandlers.delete(entry);
       };
     },
 

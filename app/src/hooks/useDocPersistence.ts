@@ -9,6 +9,8 @@ import {
 import type { CloseSaveResult } from "../state/close";
 import {
   assignScratchPath,
+  canSaveHereAgain,
+  saveAsExpectedHash,
   saveFailed,
   saveStarted,
   saveSucceeded,
@@ -164,7 +166,8 @@ export function useDocPersistence({
     const suggested = suggestSaveFileName(docStateRef.current.path);
     const chosen = await host.pickSavePath(suggested);
     if (!chosen) return;
-    await performSave(chosen, null);
+    const expectedHash = saveAsExpectedHash(docStateRef.current, chosen);
+    await performSave(chosen, expectedHash);
   }, [docStateRef, host, performSave]);
 
   const handleSave = useCallback(async () => {
@@ -179,7 +182,7 @@ export function useDocPersistence({
 
   const handleSaveHereAgain = useCallback(async () => {
     const current = docStateRef.current;
-    if (current.status === "saving") return;
+    if (!canSaveHereAgain(current)) return;
     if (current.path === null) {
       await handleSaveAs();
       return;

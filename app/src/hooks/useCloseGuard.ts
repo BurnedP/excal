@@ -1,7 +1,7 @@
 import { useEffect, type MutableRefObject } from "react";
 import type { Host } from "../host";
 import { executeCloseFlow, type CloseSaveResult } from "../state/close";
-import { closeSaveFailed, type DocState } from "../state/doc";
+import { closeSaveFailed, closeVetoFailed, type DocState } from "../state/doc";
 
 export interface UseCloseGuardParams {
   readonly host: Host;
@@ -26,18 +26,22 @@ export function useCloseGuard({
   saveConflictCopy,
 }: UseCloseGuardParams) {
   useEffect(() => {
-    return host.onCloseRequested(() =>
-      executeCloseFlow({
-        getState: () => docStateRef.current,
-        cancelAutosave,
-        waitForInFlightSave,
-        saveDoc: performSave,
-        freshScratchPath: () => host.scratchPath(),
-        saveConflictCopy,
-        onCloseFailed: (reason) => {
-          updateDocState((prev) => closeSaveFailed(prev, reason));
-        },
-      }),
+    return host.onCloseRequested(
+      () =>
+        executeCloseFlow({
+          getState: () => docStateRef.current,
+          cancelAutosave,
+          waitForInFlightSave,
+          saveDoc: performSave,
+          freshScratchPath: () => host.scratchPath(),
+          saveConflictCopy,
+          onCloseFailed: (reason) => {
+            updateDocState((prev) => closeSaveFailed(prev, reason));
+          },
+        }),
+      (message) => {
+        updateDocState((prev) => closeVetoFailed(prev, message));
+      },
     );
   }, [
     cancelAutosave,

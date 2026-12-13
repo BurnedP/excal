@@ -13,7 +13,8 @@ function basenamePosix(path: string): string {
   return slashIndex === -1 ? trimmed : trimmed.slice(slashIndex + 1);
 }
 
-const SCRATCH_PATH_PATTERN = /(?:^|\/excal)\/scratch\/untitled-[^/]+$/;
+const SCRATCH_PATH_PATTERN =
+  /(?:^|\/excal)\/scratch\/untitled-\d{8}-\d{6}-\d+-[0-9a-fA-F]{4}\.excalidraw$/;
 
 export function isScratchPath(path: string | null): boolean {
   if (path === null || path.length === 0) {

@@ -38,6 +38,7 @@ export function useDiskWatch({
     const handleDiskChange = (diskDoc: FileDoc) => {
       if (cancelled) return;
       const prev = docStateRef.current;
+      if (diskDoc.path !== prev.path) return;
       const result = resolveExternalReload(prev, diskDoc, (contents) =>
         parseExcalidrawScene(contents, themeRef.current),
       );

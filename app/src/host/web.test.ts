@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isScratchPath } from "../state/title";
 import { HostError, type FileDoc } from "./types";
 import { createWebHost } from "./web";
 
@@ -158,8 +159,10 @@ describe("createWebHost", () => {
     const p1 = await host.scratchPath();
     const p2 = await host.scratchPath();
 
-    expect(p1).toMatch(/^\/scratch\/untitled-\d{8}-\d{6}\.excalidraw$/);
-    expect(p2).toMatch(/^\/scratch\/untitled-\d{8}-\d{6}(-\d+)?\.excalidraw$/);
+    expect(p1).toMatch(/^\/scratch\/untitled-\d{8}-\d{6}-\d+-[0-9a-f]{4}\.excalidraw$/);
+    expect(p2).toMatch(/^\/scratch\/untitled-\d{8}-\d{6}-\d+-[0-9a-f]{4}\.excalidraw$/);
+    expect(isScratchPath(p1)).toBe(true);
+    expect(isScratchPath(p2)).toBe(true);
     expect(p2).not.toBe(p1);
     expect(storage.size).toBe(0);
   });

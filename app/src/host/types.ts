@@ -40,7 +40,10 @@ export interface Host {
   scratchPath(): Promise<string>;
       // a new unique absolute path for an untitled drawing, in the app's data dir
       // (~/.local/share/excal/scratch/untitled-YYYYMMDD-HHMMSS.excalidraw). The file is not created.
-  onCloseRequested(handler: () => Promise<boolean>): () => void;
+  onCloseRequested(
+    handler: () => Promise<boolean>,
+    onVetoFailed?: (message: string) => void,
+  ): () => void;
       // the host calls handler when the user closes the window. true = close now. false = keep
       // the window open (the final save failed; the app shows why and offers Save as / Discard).
       // The host waits up to 10 s; with no answer (hung page) it closes. Returns unsubscribe.

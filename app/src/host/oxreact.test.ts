@@ -319,4 +319,64 @@ describe("createOxreactHost close", () => {
     await host.closeWindow();
     expect(close).toHaveBeenCalledTimes(1);
   });
+
+  it("retries close_veto once after 100 ms when the first attempt rejects and succeeds on retry", async () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { native, invoke, emit } = makeNative();
+      let vetoCalls = 0;
+      invoke.mockImplementation(async (_m, command) => {
+        if (command === "close_veto") {
+          vetoCalls += 1;
+          if (vetoCalls === 1) throw new Error("ipc busy");
+        }
+      });
+      const host = createOxreactHost(native, "");
+      const onVetoFailed = vi.fn();
+      host.onCloseRequested(async () => false, onVetoFailed);
+
+      emit(CLOSE_REQUESTED_EVENT, null);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vetoCalls).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(99);
+      expect(vetoCalls).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(vetoCalls).toBe(2);
+      expect(onVetoFailed).not.toHaveBeenCalled();
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("logs and surfaces the close-veto failure message when close_veto rejects twice", async () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { native, invoke, emit } = makeNative();
+      invoke.mockRejectedValue(new Error("ipc dead"));
+      const host = createOxreactHost(native, "");
+      const onVetoFailed = vi.fn();
+      host.onCloseRequested(async () => false, onVetoFailed);
+
+      emit(CLOSE_REQUESTED_EVENT, null);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(invoke.mock.calls.filter(([, c]) => c === "close_veto")).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(invoke.mock.calls.filter(([, c]) => c === "close_veto")).toHaveLength(2);
+      expect(onVetoFailed).toHaveBeenCalledWith(
+        "Window may close in 10 s: could not cancel the close",
+      );
+      expect(errorSpy).toHaveBeenCalledWith(
+        "Window may close in 10 s: could not cancel the close",
+        expect.anything(),
+      );
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });
