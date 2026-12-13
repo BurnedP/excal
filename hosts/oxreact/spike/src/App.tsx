@@ -13,6 +13,20 @@ interface DocState {
 
 const START = performance.now();
 
+// Startup markers for bench/measure.mjs: the first onChange of all, and the
+// first one that carries the loaded scene. Same measure as the Tauri host.
+const seen = { any: false, scene: false };
+function markOnChange(count: number): void {
+  if (!seen.any) {
+    seen.any = true;
+    log("onchange-first", { ms: Math.round(performance.now() - START), elements: count });
+  }
+  if (!seen.scene && count > 0) {
+    seen.scene = true;
+    log("onchange-scene", { ms: Math.round(performance.now() - START), elements: count });
+  }
+}
+
 function setTitle(path: string | null, dirty: boolean): void {
   const title = `${dirty ? "● " : ""}${baseName(path)} · excal`;
   if (native) native.window.setTitle(title);
@@ -115,6 +129,18 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey, { capture: true });
   });
 
+  // Close: Rust keeps the window open and asks us to flush (3 s grace).
+  useEffect(() => {
+    if (!native) return;
+    return native.listen("excal:close-requested", () => {
+      const flush = dirtyRef.current && docRef.current.path ? save(false) : Promise.resolve();
+      void flush.finally(() => {
+        log("close-flushed", { dirty: dirtyRef.current });
+        native?.window.close();
+      });
+    });
+  });
+
   // Handles for test-control dom.eval.
   useEffect(() => {
     (window as unknown as Record<string, unknown>).__excal = {
@@ -132,10 +158,11 @@ export function App() {
   return (
     <div style={{ position: "fixed", inset: 0 }}>
       <Excalidraw
-        excalidrawAPI={setApi}
+        onExcalidrawAPI={setApi}
         handleKeyboardGlobally
         initialData={null}
         onChange={(elements) => {
+          markOnChange(elements.length);
           const dirty = getSceneVersion(elements) !== docRef.current.version;
           if (dirty !== dirtyRef.current) {
             dirtyRef.current = dirty;

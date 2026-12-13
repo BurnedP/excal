@@ -14,7 +14,7 @@ use std::{
 
 use excal_core_stub as core;
 use oxreact_native::{
-    export, handlers, Activation, App, DialogRequest, Module, OpenTarget, State, WindowOptions,
+    export, handlers, Activation, App, CloseRequest, DialogRequest, Module, OpenTarget, State, WindowOptions,
 };
 use serde::Serialize;
 
@@ -169,6 +169,23 @@ fn on_second_launch(app: &App, launch: &Activation) {
     }
 }
 
+/// The user closed a window. Keep it open, tell its page to flush, and close
+/// it anyway after 3 s so a hung page cannot keep it open. The page closes
+/// itself sooner with `native.window.close()`, which skips this hook.
+fn on_close_requested(app: &App) -> CloseRequest {
+    let window = app.window();
+    if let Err(error) = window.emit("excal:close-requested", ()) {
+        eprintln!("excal: close-requested emit failed: {error}");
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(CLOSE_GRACE);
+        window.close();
+    });
+    CloseRequest::Prevent
+}
+
+const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// JS: invoke("excal", "argv") -> the process argv, for comparison with
 /// `native.activation.getInitial()`.
 #[export]
@@ -192,6 +209,7 @@ pub fn modules() -> Vec<Module> {
     vec![Module::new("excal")
         .manage(Watchers::default())
         .on_second_launch(on_second_launch)
+        .on_close_requested(on_close_requested)
         .commands(handlers![
             open,
             save,

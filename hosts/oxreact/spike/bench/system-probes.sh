@@ -7,7 +7,7 @@
 set -u
 BIN=${1:?binary}; SCENE=${2:?scene}; OUT=${3:?out-dir}
 mkdir -p "$OUT"
-LOG="$OUT/system-probes.log"; : > "$LOG"
+LOG="$OUT/system-probes.txt"; : > "$LOG"
 SAVED=$(mktemp); wl-paste --no-newline > "$SAVED" 2>/dev/null || true
 
 run_app() { # run_app <seconds> <extra operands...>

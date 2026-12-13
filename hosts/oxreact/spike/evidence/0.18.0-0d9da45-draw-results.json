@@ -1,0 +1,51 @@
+[
+  {
+    "name": "draw bound arrow, elbow arrow, freehand",
+    "ok": true,
+    "detail": [
+      {
+        "type": "arrow",
+        "elbowed": false,
+        "start": {
+          "elementId": "s13",
+          "mode": "inside",
+          "fixedPoint": [
+            0.5001,
+            0.5001
+          ]
+        },
+        "end": {
+          "elementId": "s42",
+          "mode": "inside",
+          "fixedPoint": [
+            0.5001,
+            0.5001
+          ]
+        }
+      },
+      {
+        "type": "arrow",
+        "elbowed": true,
+        "start": {
+          "elementId": "s25",
+          "mode": "orbit",
+          "fixedPoint": [
+            1.042857142857143,
+            0.5001
+          ]
+        },
+        "end": {
+          "elementId": "s44",
+          "mode": "orbit",
+          "fixedPoint": [
+            0.5001,
+            0.5001
+          ]
+        }
+      },
+      {
+        "type": "freedraw"
+      }
+    ]
+  }
+]

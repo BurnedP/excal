@@ -6,110 +6,12 @@
 //   node bench/drive.mjs <dev-hooks-binary> <scene.excalidraw> <evidence-dir>
 //
 // The scene file is modified (Ctrl+S, external rewrite). Use a synthetic copy.
-import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import net from "node:net";
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { CTRL, run, sha, sleep } from "./harness.mjs";
 
-const [binary, scene, evidence] = process.argv.slice(2);
-if (!binary || !scene || !evidence) {
-  console.error("usage: node bench/drive.mjs <binary> <scene> <evidence-dir>");
-  process.exit(1);
-}
-mkdirSync(evidence, { recursive: true });
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const sha = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
-const CTRL = 2;
-const SHIFT = 1;
-const results = [];
-const record = (name, ok, detail) => {
-  results.push({ name, ok, detail });
-  console.error(`${ok ? "PASS" : "FAIL"} ${name} ${JSON.stringify(detail)}`);
-};
-
-const sock = `/tmp/excal-spike-${process.pid}.sock`;
-const child = spawn(binary, ["--test-control", sock, "--", scene], {
-  env: { ...process.env, OXREACT_CONSOLE: "1" },
-  stdio: ["ignore", "pipe", "pipe"],
-});
-const lines = [];
-for (const stream of [child.stdout, child.stderr]) {
-  stream.on("data", (c) => lines.push(...String(c).split("\n").filter(Boolean)));
-}
-const waitLine = async (re, count = 1, ms = 30_000) => {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    const hits = lines.filter((l) => re.test(l));
-    if (hits.length >= count) return hits[count - 1];
-    await sleep(50);
-  }
-  throw new Error(`timeout waiting for ${re}\n${lines.slice(-20).join("\n")}`);
-};
-
-async function connect() {
-  for (let i = 0; i < 400; i++) {
-    try {
-      return await new Promise((resolve, reject) => {
-        const s = net.createConnection({ path: sock });
-        s.once("connect", () => resolve(s));
-        s.once("error", reject);
-      });
-    } catch {
-      await sleep(50);
-    }
-  }
-  throw new Error("no test-control socket");
-}
-const socket = await connect();
-socket.setEncoding("utf8");
-let nextId = 1;
-let buffer = "";
-const pending = new Map();
-socket.on("data", (chunk) => {
-  buffer += chunk;
-  let nl;
-  while ((nl = buffer.indexOf("\n")) >= 0) {
-    const msg = JSON.parse(buffer.slice(0, nl));
-    buffer = buffer.slice(nl + 1);
-    const p = pending.get(msg.id);
-    if (!p) continue;
-    pending.delete(msg.id);
-    msg.error ? p.reject(new Error(`${p.method}: ${msg.error.message}`)) : p.resolve(msg.result);
-  }
-});
-const rpc = (method, params = {}, windowId) =>
-  new Promise((resolve, reject) => {
-    const id = nextId++;
-    pending.set(id, { method, resolve, reject });
-    socket.write(JSON.stringify({ jsonrpc: "2.0", id, windowId, method, params }) + "\n");
-    setTimeout(() => pending.has(id) && (pending.delete(id), reject(new Error(`${method} timeout`))), 15_000);
-  });
-const evalJs = async (script, windowId) => (await rpc("dom.eval", { script }, windowId))?.value;
-const key = async (k, code, modifiers = 0, text) => {
-  await rpc("input.key", { kind: "down", key: k, code, modifiers, ...(text ? { text } : {}) });
-  await rpc("input.key", { kind: "up", key: k, code, modifiers });
-};
-const typeText = async (text) => {
-  for (const ch of text) {
-    const code = ch === " " ? "Space" : /[a-z]/i.test(ch) ? `Key${ch.toUpperCase()}` : `Digit${ch}`;
-    await key(ch, code, 0, ch);
-  }
-};
-const click = async (x, y, clickCount = 1) => {
-  const base = { x, y, button: 0, modifiers: 0, pointerId: 1, clickCount };
-  await rpc("input.pointer", { ...base, kind: "down", buttons: 1 });
-  await rpc("input.pointer", { ...base, kind: "up", buttons: 0 });
-};
-// frame.waitIdle times out with Excalidraw on screen (its frame loop never
-// goes idle under test-control), so wait for a presented frame plus a pause.
-const idle = async () => {
-  await rpc("frame.nextPresented").catch(() => {});
-  await sleep(250);
-};
-const count = () => evalJs("window.__excal.api.getSceneElements().length");
-
-try {
+await run("usage: node bench/drive.mjs <binary> <scene> <evidence-dir>", "drive", async (h, { scene, evidence }) => {
+  const { rpc, evalJs, key, typeText, click, idle, count, waitLine, record } = h;
   const ready = await waitLine(/EXCAL ready/);
   record("load scene from argv", true, ready.slice(ready.indexOf("{")));
   await idle();
@@ -139,20 +41,7 @@ try {
   record("type into a text element", Array.isArray(typed) && typed.includes("Hello oxreact 42"), { typed, before, after: await count() });
   record("dirty title after edit", (await evalJs("window.__excal.dirty()")) === true, {});
 
-  // Copy / paste of elements (in-memory clipboard under test-control).
-  await key("a", "KeyA", CTRL);
-  const selected = await evalJs("Object.keys(window.__excal.api.getAppState().selectedElementIds).length");
-  await key("c", "KeyC", CTRL);
-  await idle();
-  const clip = await rpc("clipboard.read");
-  const n1 = await count();
-  await key("v", "KeyV", CTRL);
-  await idle();
-  await sleep(300);
-  const n2 = await count();
-  record("copy + paste elements", n2 === n1 + selected, { selected, n1, n2, clipboardTypes: (clip?.items ?? []).map((i) => i.mime) });
-
-  // Image paste: a 16x16 red PNG put on the clipboard, then Ctrl+V.
+  // Image paste first, on a clean editor: a 16x16 red PNG, then Ctrl+V.
   const png = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAGUlEQVR4nGP4z8DwnxLMMGrAqAGjBgwXAwAwxP4QHCfkAAAAAABJRU5ErkJggg==";
   await key("Escape", "Escape");
   await rpc("clipboard.write", { items: { mime: "image/png", base64: png } });
@@ -162,6 +51,41 @@ try {
   const images = await evalJs("window.__excal.api.getSceneElements().filter(e => e.type === 'image').length");
   const files = await evalJs("Object.keys(window.__excal.api.getFiles()).length");
   record("paste image", images >= 1 && files >= 1, { images, files });
+
+  // Copy / paste of elements. Test-control swaps in an in-memory clipboard
+  // that keeps every MIME type. The real system clipboard (arboard) keeps
+  // only text/plain, text/html and image/png, so the copy is first reduced
+  // to those types, as a round trip through the desktop would do.
+  const SYSTEM_TYPES = ["text/plain", "text/html", "image/png"];
+  await key("Escape", "Escape");
+  await key("a", "KeyA", CTRL);
+  const selected = await evalJs("Object.keys(window.__excal.api.getAppState().selectedElementIds).length");
+  await key("c", "KeyC", CTRL);
+  await idle();
+  const clip = await rpc("clipboard.read");
+  const copied = clip?.items ?? [];
+  await rpc("clipboard.write", { items: copied.filter((i) => SYSTEM_TYPES.includes(i.mime)).map((i) => ({ mime: i.mime, base64: i.base64 })) });
+  const n1 = await count();
+  await key("v", "KeyV", CTRL);
+  await idle();
+  await sleep(300);
+  const n2 = await count();
+  record("copy + paste elements (system clipboard types)", n2 === n1 + selected, { selected, n1, n2, copiedTypes: copied.map((i) => i.mime) });
+
+  // Same paste with every copied type kept (what Chromium does in-page).
+  // Oxreact turns any non text/* type into a File item on paste.
+  await key("Escape", "Escape");
+  await rpc("clipboard.write", { items: copied.map((i) => ({ mime: i.mime, base64: i.base64 })) });
+  const items = await evalJs(`(() => { window.__pasteKinds = null; document.addEventListener("paste", e => {
+    window.__pasteKinds = [...e.clipboardData.items].map(i => i.kind + ":" + i.type); }, { capture: true, once: true }); return true; })()`);
+  const n3 = await count();
+  await key("v", "KeyV", CTRL);
+  await idle();
+  await sleep(500);
+  const n4 = await count();
+  record("copy + paste elements (all copied types kept)", n4 > n3, { n3, n4, pasteItemKinds: await evalJs("window.__pasteKinds"), installed: items });
+  await key("Escape", "Escape");
+  await evalJs("window.__excal.api.updateScene({ appState: { openDialog: null, errorMessage: null } })");
 
   // Ctrl+S saves through the native module.
   const hashBefore = sha(scene);
@@ -202,16 +126,21 @@ try {
   await sleep(200);
   const argv = await evalJs("window.__argv");
   record("argv from Rust", Array.isArray(argv) && argv.includes(scene), argv);
-  unlinkSync(other);
-} catch (error) {
-  record("driver", false, String(error.stack ?? error));
-} finally {
-  await rpc("app.quit").catch(() => {});
+  // Close with unsaved edits: Rust vetoes, the page saves, then closes itself.
+  const w2 = windows.windows.find((w) => w.label === "window-2").windowId;
+  const otherBefore = sha(other);
+  await evalJs(
+    "window.__excal.api.updateScene({ elements: window.__excal.api.getSceneElements().map(e => ({ ...e, x: e.x + 10, version: e.version + 1 })) })",
+    w2,
+  );
+  await sleep(300);
+  const dirtyBeforeClose = await evalJs("window.__excal.dirty()", w2);
+  const veto = await rpc("window.requestClose", {}, w2);
+  const flushed = await waitLine(/EXCAL close-flushed/, 1, 5000).catch(() => null);
   await sleep(500);
-  if (child.exitCode === null) child.kill("SIGKILL");
-  socket.destroy();
-  writeFileSync(join(evidence, "drive-results.json"), JSON.stringify(results, null, 2) + "\n");
-  const logLines = lines.filter((l) => /EXCAL|oxreact-gpu|error|panic/i.test(l)).map((l) => l.slice(0, 400));
-  writeFileSync(join(evidence, "drive-log.txt"), logLines.join("\n") + "\n");
-  console.error(`${results.filter((r) => r.ok).length}/${results.length} passed`);
-}
+  const after = await rpc("window.list");
+  record("close flushes unsaved edits, then closes", dirtyBeforeClose === true && veto.closed === false && Boolean(flushed)
+    && sha(other) !== otherBefore && !after.windows.some((w) => w.windowId === w2),
+    { dirtyBeforeClose, veto, flushed: flushed?.slice(flushed.indexOf("{")), diskChanged: sha(other) !== otherBefore, windows: after.windows.map((w) => w.label) });
+  unlinkSync(other);
+});

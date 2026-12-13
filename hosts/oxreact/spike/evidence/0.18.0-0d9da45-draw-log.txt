@@ -1,0 +1,5 @@
+console.log: EXCAL probes {"clipboard":"object","clipboardReadText":"function","clipboardRead":"function","clipboardWrite":"function","ClipboardItem":"function","showOpenFilePicker":"undefined","showSaveFilePicker":"undefined","FileReader":"function","blobText":"function","createObjectURL":"function","documentFonts":"object","FontFace":"function","OffscreenCanvas":"undefined","Path2D":"function","
+console.log: EXCAL onchange-first {"ms":255,"elements":0}
+console.log: EXCAL onchange-scene {"ms":273,"elements":60}
+console.log: EXCAL watching {"watchId":"w0"}
+console.log: EXCAL ready {"ms":410,"sinceOrigin":520,"elements":60}

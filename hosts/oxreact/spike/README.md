@@ -1,6 +1,8 @@
 # Oxreact feasibility spike
 
-A minimal app that runs upstream Excalidraw under Oxreact (V8 + wgpu/Vello, no
+A minimal app that runs upstream Excalidraw (`0.18.0-0d9da45`, the master
+snapshot excalidraw.com runs; the first commit of this spike used `0.18.1`)
+under Oxreact (V8 + wgpu/Vello, no
 WebView), loads the `.excalidraw` file given on the command line, saves it
 through a Rust native module, and reloads it when another program rewrites
 it. Results are in `docs/oxreact-findings.md`. This is throwaway code that
@@ -12,7 +14,8 @@ answers questions. The real host goes in `hosts/oxreact/`.
 src/                 React app: App.tsx (editor + shortcuts), doc.ts (load/save), native.ts (bridge), probes.ts
 native/              Native module crate `excal` (open, save, watch, dialogs, windows, argv, close hook)
 core-stub/           Stand-in for crates/excal-core with the same API, linked by path
-bench/               measure.mjs (startup, RSS), drive.mjs (test-control checks), system-probes.sh, gen-synthetic.mjs
+bench/               measure.mjs (startup, RSS), harness.mjs + drive.mjs + draw.mjs (test-control checks),
+                     system-probes.sh (real clipboard and dialog), gen-synthetic.mjs (screenshot scene)
 evidence/            Logs, results and a screenshot of a synthetic scene
 oxreact.config.ts    Real config: native module + file association (turns on single instance and argv)
 oxreact.dev-web.config.ts   `oxreact dev` without the native module, on the prebuilt runtime
@@ -49,9 +52,12 @@ npx oxreact build --developer-hooks --skip-app-build --no-installer --out /tmp/e
 node bench/gen-synthetic.mjs /tmp/synthetic.excalidraw 60
 cp /tmp/synthetic.excalidraw /tmp/scene.excalidraw
 node bench/drive.mjs /tmp/excal-spike-hooks /tmp/scene.excalidraw /tmp/evidence
+cp /tmp/synthetic.excalidraw /tmp/draw.excalidraw
+node bench/draw.mjs /tmp/excal-spike-hooks /tmp/draw.excalidraw /tmp/evidence
 bench/system-probes.sh ./dist/excal-spike /tmp/synthetic.excalidraw /tmp/evidence
-node bench/measure.mjs startup ./dist/excal-spike /abs/path/large.excalidraw 3
-node bench/measure.mjs multi   ./dist/excal-spike /abs/path/large.excalidraw 3
+F=/home/agustin/Projects/excal/bench/fixtures/synthetic-663.excalidraw
+node bench/measure.mjs startup ./dist/excal-spike $F 3
+node bench/measure.mjs multi   ./dist/excal-spike $F 3
 ```
 
 `system-probes.sh` overwrites the system clipboard for a few seconds and puts
@@ -71,5 +77,14 @@ seconds.
   ignored until the canvas has focus. This is the same in a browser.
 - `frame.waitIdle` never returns while Excalidraw is on screen under
   test-control; the driver waits for `frame.nextPresented` instead.
+- `0.18.0-0d9da45` renamed the `excalidrawAPI` prop to `onExcalidrawAPI`, and
+  `scrollToContent` is gone from the imperative API.
+- Oxreact turns any clipboard type that does not start with `text/` into a
+  File item on paste. Excalidraw master copies its own
+  `application/vnd.excalidraw.clipboard+json` type, so an in-memory round trip
+  pastes nothing. The system clipboard keeps only text/plain, text/html and
+  image/png, so a real Ctrl+C / Ctrl+V goes through text/plain and works.
+- The repo root has a Cargo workspace for `crates/`. The native crate carries
+  an empty `[workspace]` table so `cargo check` works on its own.
 - Excalidraw's fonts must ship inside the pack (`scripts/copy-fonts.mjs`) and
   `window.EXCALIDRAW_ASSET_PATH = "/"` must be set before the package loads.

@@ -3,9 +3,11 @@
 //   node bench/measure.mjs startup <binary> <file> [runs=3]
 //   node bench/measure.mjs multi   <binary> <file> [windows=3]
 //
-// startup: spawns a fresh process per run, times spawn -> the page's
-// "EXCAL ready" line (logged two animation frames after the scene is set),
-// then samples RSS of the process tree and closes it.
+// startup: spawns a fresh process per run and times spawn -> the first
+// Excalidraw onChange that carries the loaded scene ("onchange-scene", the
+// measure the Tauri host uses) and spawn -> "EXCAL ready" (two animation
+// frames after the scene is set). Then samples RSS of the whole process tree
+// (runtime + crash monitor) and closes it.
 // multi: one primary process, then extra launches that the single-instance
 // primary turns into windows; samples RSS once all windows report ready.
 // The page prints only counts and timings, never file contents.
@@ -96,26 +98,29 @@ async function startup(runs) {
   for (let i = 0; i < runs; i++) {
     const t0 = performance.now();
     const app = launch(["--", file]);
-    const [ready] = await app.waitFor(/EXCAL ready/, 1, 60_000);
-    const wallMs = Math.round(ready.t - t0);
-    const page = JSON.parse(ready.line.slice(ready.line.indexOf("{")));
+    const [change] = await app.waitFor(/EXCAL onchange-scene/, 1, 60_000);
+    // "ready" needs animation frames, which a locked screen withholds.
+    const ready = (await app.waitFor(/EXCAL ready/, 1, 5_000).catch(() => [null]))[0];
+    const onChangeMs = Math.round(change.t - t0);
+    const wallMs = ready ? Math.round(ready.t - t0) : null;
+    const page = JSON.parse(change.line.slice(change.line.indexOf("{")));
     await sleep(2000);
     const mem = treeMemory(app.child.pid);
-    results.push({ run: i + 1, wallMs, pageMs: page.ms, sinceOriginMs: page.sinceOrigin, elements: page.elements, ...mem });
+    results.push({ run: i + 1, onChangeMs, readyMs: wallMs, pageOnChangeMs: page.ms, elements: page.elements, ...mem });
     await stop(app.child);
   }
-  return { mode: "startup", results, medianWallMs: median(results.map((r) => r.wallMs)), medianRssMiB: median(results.map((r) => r.rssMiB)) };
+  return { mode: "startup", results, medianOnChangeMs: median(results.map((r) => r.onChangeMs)), medianRssMiB: median(results.map((r) => r.rssMiB)) };
 }
 
 async function multi(windows) {
   const primary = launch(["--", file]);
-  await primary.waitFor(/EXCAL ready/, 1, 60_000);
+  await primary.waitFor(/EXCAL onchange-scene/, 1, 60_000);
   await sleep(1500);
   const one = treeMemory(primary.child.pid);
   for (let i = 1; i < windows; i++) {
     const extra = spawn(binary, ["--", file], { env, stdio: "ignore" });
     await new Promise((resolve) => extra.once("exit", resolve));
-    await primary.waitFor(/EXCAL ready/, i + 1, 60_000);
+    await primary.waitFor(/EXCAL onchange-scene/, i + 1, 60_000);
   }
   await sleep(2000);
   const all = treeMemory(primary.child.pid);
