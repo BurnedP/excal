@@ -15,15 +15,17 @@ BINARY_PATH=""
 BINARY_EXPLICIT=0
 UNINSTALL=0
 DRY_RUN=0
+FORCE=0
 
 usage() {
   cat <<'EOF'
-Usage: desktop/install.sh [--binary PATH] [--uninstall] [--dry-run] [--help]
+Usage: desktop/install.sh [--binary PATH] [--force] [--uninstall] [--dry-run] [--help]
 
 Install or uninstall user-level desktop integration for excal under XDG dirs.
 
 Options:
   --binary PATH  Path to the excal binary (default: hosts/oxreact/dist/excal)
+  --force        Allow installing when ~/.local/bin/excal already exists outside our manifest
   --uninstall    Remove files recorded in the install manifest and restore MIME default
   --dry-run      Print every action without modifying files or desktop databases
   -h, --help     Show this help message
@@ -64,6 +66,10 @@ parse_args() {
         ;;
       --dry-run)
         DRY_RUN=1
+        shift
+        ;;
+      --force)
+        FORCE=1
         shift
         ;;
       -h|--help)
@@ -124,6 +130,18 @@ read_manifest_value() {
   return 1
 }
 
+manifest_has_file() {
+  local target="$1"
+  local line=""
+  [[ -f "$MANIFEST_PATH" ]] || return 1
+  while IFS= read -r line; do
+    if [[ "$line" == "file=${target}" ]]; then
+      return 0
+    fi
+  done < "$MANIFEST_PATH"
+  return 1
+}
+
 determine_previous_default() {
   local recorded=""
   if recorded="$(read_manifest_value "previous_default" 2>/dev/null)"; then
@@ -149,7 +167,7 @@ determine_mimeapps_existed() {
     return 0
   fi
 
-  if [[ -f "$MIMEAPPS_FILE" ]]; then
+  if [[ -f "$MIMEAPPS_FILE" || -L "$MIMEAPPS_FILE" ]]; then
     printf 'true\n'
   else
     printf 'false\n'
@@ -254,6 +272,15 @@ check_bin_in_path() {
 do_install() {
   validate_install_sources
 
+  local bin_owned=0
+  if manifest_has_file "$BIN_TARGET"; then
+    bin_owned=1
+  fi
+
+  if [[ ( -e "$BIN_TARGET" || -L "$BIN_TARGET" ) && "$bin_owned" -eq 0 && "$FORCE" -eq 0 ]]; then
+    die "$BIN_TARGET already exists and was not installed by $APP_NAME (pass --force to overwrite)"
+  fi
+
   local prev_default="" mimeapps_existed=""
   prev_default="$(determine_previous_default)"
   mimeapps_existed="$(determine_mimeapps_existed)"
@@ -264,10 +291,13 @@ do_install() {
 
   if [[ -e "$BIN_TARGET" && -e "$BINARY_PATH" && "$BINARY_PATH" -ef "$BIN_TARGET" ]]; then
     log "binary already in place at $BIN_TARGET"
+    if [[ "$bin_owned" -eq 1 ]]; then
+      installed_files+=("$BIN_TARGET")
+    fi
   else
     run_cmd install -m 0755 "$BINARY_PATH" "$BIN_TARGET"
+    installed_files+=("$BIN_TARGET")
   fi
-  installed_files+=("$BIN_TARGET")
 
   run_cmd install -m 0644 "$SCRIPT_DIR/$DESKTOP_ID" "$DESKTOP_TARGET"
   installed_files+=("$DESKTOP_TARGET")
@@ -304,10 +334,15 @@ remove_mimeapps_entry() {
     return 0
   fi
 
-  local tmp_file=""
-  tmp_file="$(mktemp "${target_file}.XXXXXX")"
+  local resolved_file=""
+  resolved_file="$(readlink -f "$target_file")"
+  local resolved_dir=""
+  resolved_dir="$(dirname -- "$resolved_file")"
 
-  awk -v key="$mime_type" -v val="$desktop_id" '
+  local tmp_file=""
+  tmp_file="$(mktemp "$resolved_dir/.mimeapps.XXXXXX")"
+
+  if ! awk -v key="$mime_type" -v val="$desktop_id" '
     BEGIN { FS = "=" }
     $1 == key {
       rhs = substr($0, length(key) + 2)
@@ -324,12 +359,19 @@ remove_mimeapps_entry() {
       next
     }
     { print }
-  ' "$target_file" > "$tmp_file"
+  ' "$resolved_file" > "$tmp_file"; then
+    rm -f "$tmp_file"
+    return 1
+  fi
 
-  if [[ "$delete_if_empty" == "true" ]] && ! grep -q '=' "$tmp_file"; then
+  if [[ "$delete_if_empty" == "true" && ! -L "$target_file" ]] && ! grep -q '=' "$tmp_file"; then
     rm -f "$tmp_file" "$target_file"
   else
-    mv -f "$tmp_file" "$target_file"
+    if ! cat "$tmp_file" > "$resolved_file"; then
+      rm -f "$tmp_file"
+      return 1
+    fi
+    rm -f "$tmp_file"
   fi
 }
 
