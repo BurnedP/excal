@@ -1,8 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_id;
 mod commands;
 mod paths;
 mod state;
+#[cfg(target_os = "linux")]
+mod webkit_env;
 
 use std::time::Instant;
 
@@ -19,11 +22,14 @@ fn main() {
     let started_at = Instant::now();
 
     // WebKitGTK's DMA-BUF renderer often produces a blank window on NVIDIA
-    // proprietary drivers under Wayland. Disable it unless the caller
-    // explicitly chose a value.
+    // proprietary drivers under Wayland. Disable it there unless the caller
+    // explicitly chose a value; keep it elsewhere (much faster on Intel).
     #[cfg(target_os = "linux")]
-    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
-        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    if webkit_env::should_disable_dmabuf(
+        std::env::var_os(webkit_env::DMABUF_VAR).is_some(),
+        webkit_env::nvidia_driver_loaded(std::path::Path::new("/")),
+    ) {
+        std::env::set_var(webkit_env::DMABUF_VAR, "1");
     }
 
     let debug = is_debug_enabled();
@@ -35,6 +41,10 @@ fn main() {
         std::process::id(),
         app_state.initial_path
     ));
+
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "linux")]
+    app_id::set_gtk_program_name(&context.config().identifier);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -60,6 +70,6 @@ fn main() {
                 commands::handle_close_requested(window, api);
             }
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running excal tauri host");
 }

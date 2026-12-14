@@ -23,5 +23,10 @@ serde_json = "1"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Already in the tree through tauri's GTK stack; used to set the program name
+# (the Wayland app_id) before GTK starts. See src/app_id.rs.
+glib = "0.22"
+
 [dev-dependencies]
 tempfile = "3"
