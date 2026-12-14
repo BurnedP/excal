@@ -9,9 +9,11 @@
     "build": "oxreact build && sync",
     "build:bench-web": "node bench/build-bench-web.mjs",
     "build:bench": "npm run build:bench-web && oxreact build --config oxreact.bench.config.ts --skip-app-build --dist web-bench --developer-hooks --no-installer --out dist/excal-bench && sync",
-    "test": "cargo test --manifest-path native/Cargo.toml"
+    "test": "cargo test --manifest-path native/Cargo.toml",
+    "build:bench-prof": "EXCAL_BENCH_PROFILE=1 node bench/build-bench-web.mjs web-bench-prof && oxreact build --config oxreact.bench.config.ts --skip-app-build --dist web-bench-prof --developer-hooks --no-installer --runtime target/oxreact-runtime/target/dist/oxreact-app-runtime --out dist/excal-bench-prof && sync"
   },
   "devDependencies": {
-    "@oxreact/cli": "0.6.1"
+    "@oxreact/cli": "0.6.1",
+    "playwright-core": "1.66.0"
   }
 }

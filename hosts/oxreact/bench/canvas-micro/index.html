@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>canvas micro</title>
+<style>html, body { margin: 0; overflow: hidden; } canvas { position: absolute; left: 0; top: 0; }</style>
+</head>
+<body>
+<canvas id="static"></canvas>
+<canvas id="interactive"></canvas>
+<span id="tick" style="position:absolute;right:4px;bottom:4px;font:10px sans-serif"></span>
+<script>
+// Excalidraw's per-frame canvas pattern without Excalidraw, to price the
+// runtime's Canvas 2D path alone. Query: n = element blits per redraw,
+// s = full redraws per animation frame (Excalidraw redraws once per wheel
+// event when render throttling is off), i = 1 also clears and strokes a
+// second, image-free full-window canvas each frame (the interactive canvas),
+// d = 1 also writes the frame number into a DOM span each frame,
+// frames = measured frames. Each element has its own cached canvas, as in
+// Excalidraw. Logs "MICRO {json}" when done.
+// t = "raf" (default) redraws in requestAnimationFrame, as Excalidraw does
+// with EXCALIDRAW_THROTTLE_RENDER; t = "timer" redraws from a 60 Hz
+// setInterval, as Excalidraw does per wheel event without it.
+const q = new URLSearchParams(window.MICRO_QUERY ?? location.search);
+const n = Number(q.get("n") ?? 600), s = Number(q.get("s") ?? 1);
+const withInteractive = q.get("i") === "1", frames = Number(q.get("frames") ?? 150);
+const touchDom = q.get("d") === "1", tickSpan = document.getElementById("tick");
+const timer = q.get("t") === "timer";
+// c = 1 clears the canvas before the opaque background fill.
+const clearFirst = q.get("c") === "1";
+// w = cached canvas width in px (height 0.7 w), like Excalidraw's element canvases.
+const spriteW = Number(q.get("w") ?? 130), spriteH = Math.round(spriteW * 0.7);
+const W = innerWidth, H = innerHeight;
+const stat = document.getElementById("static"), inter = document.getElementById("interactive");
+for (const c of [stat, inter]) { c.width = W; c.height = H; c.style.width = `${W}px`; c.style.height = `${H}px`; }
+const sprites = Array.from({ length: n }, (_, k) => {
+  const c = document.createElement("canvas");
+  c.width = spriteW; c.height = spriteH;
+  const g = c.getContext("2d");
+  g.strokeStyle = "#1e1e1e"; g.lineWidth = 2; g.strokeRect(5, 5, spriteW - 10, spriteH - 10);
+  g.fillStyle = k % 2 ? "#a5d8ff" : "#ffec99"; g.fillRect(8, 8, spriteW - 16, spriteH - 16);
+  g.fillStyle = "#1e1e1e"; g.font = "16px sans-serif"; g.fillText(`node ${k}`, 20, 50);
+  return c;
+});
+const ctx = stat.getContext("2d"), ictx = inter.getContext("2d");
+const cols = Math.ceil(Math.sqrt(n * W / H));
+function redraw(offset) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  if (clearFirst) ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, W, H);
+  const cell = W / cols;
+  for (let k = 0; k < n; k++) {
+    ctx.save();
+    const x = (k % cols) * cell + offset, y = Math.floor(k / cols) * cell * 0.7;
+    ctx.drawImage(sprites[k], 0, 0, spriteW, spriteH, x, y, cell * 0.9, cell * 0.62);
+    ctx.restore();
+  }
+}
+const gaps = [], js = [];
+let frame = 0, last = 0;
+function tick() {
+  const t0 = performance.now();
+  if (frame > 0) gaps.push(t0 - last);
+  last = t0;
+  for (let r = 0; r < s; r++) redraw((frame * s + r) % 20);
+  if (withInteractive) {
+    ictx.clearRect(0, 0, W, H);
+    ictx.strokeStyle = "#6965db"; ictx.strokeRect(W - 20, 100 + (frame % 50), 8, 120);
+  }
+  if (touchDom) tickSpan.textContent = String(frame);
+  js.push(performance.now() - t0);
+  frame += 1;
+  if (frame <= frames) { if (!timer) requestAnimationFrame(tick); return; }
+  clearInterval(interval);
+  console.log(`MICRO ${JSON.stringify({ n, s, i: withInteractive, d: touchDom, c: clearFirst, w: spriteW, timer, frames, W, H, gaps, js })}`);
+}
+let interval = null;
+setTimeout(() => (timer ? (interval = setInterval(tick, 1000 / 60)) : requestAnimationFrame(tick)), 800);
+</script>
+</body>
+</html>
