@@ -6,6 +6,10 @@
 // input, OXREACT_FRAME_TIMELINE on. Chromium: the same web build served over
 // loopback, system Chrome through playwright-core, input through CDP
 // Input.dispatchMouseEvent. Both run inside bench/headless-mutter.sh.
+// Environment, for HiDPI and A/B runs without a rebuild:
+//   EXCAL_BENCH_PACK=FILE  Oxreact runs this .oxpak instead of its own pack
+//   EXCAL_BENCH_DSF=N      Chromium deviceScaleFactor (Oxreact takes the
+//                          compositor's scale), default 1
 import { copyFileSync, createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
 import { extname, join, normalize } from "node:path";
@@ -55,6 +59,7 @@ export async function oxreactDriver({ binary, fixture, work, profilePort, journa
   const file = join(work, "scene.excalidraw");
   copyFileSync(fixture, file);
   const extra = [
+    ...(process.env.EXCAL_BENCH_PACK ? [process.env.EXCAL_BENCH_PACK] : []),
     ...(profilePort ? [`--inspect=127.0.0.1:${profilePort}`] : []),
     ...(journal ? ["--record-journal", journal] : []),
   ];
@@ -130,7 +135,8 @@ export async function chromiumDriver({ webDir, fixture, chrome }) {
   const { chromium } = await import("playwright-core");
   const server = await serve(webDir, fixture);
   const browser = await chromium.launch({ executablePath: chrome, headless: false, args: CHROME_ARGS });
-  const context = await browser.newContext({ viewport: { width: 1280, height: 765 } });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 765 },
+    deviceScaleFactor: Number(process.env.EXCAL_BENCH_DSF ?? 1) });
   const page = await context.newPage();
   await page.goto(`http://127.0.0.1:${server.address().port}/?file=/fixtures/scene.excalidraw`);
   await page.waitForFunction(() => window.__excalBench?.api?.getSceneElements().length > 0, null, { timeout: 60_000 });

@@ -12,3 +12,5 @@ Nothing here is filed. Agustin decides what gets posted and where.
 | `oxreact-canvas-vram-oom.md` | project-oxreact/oxreact (new issue) | Canvas textures are never evicted and a wgpu out-of-memory panics the process; zooming out on a 5,000-element drawing crashes excal |
 | `oxreact-canvas-frame-pacing.md` | project-oxreact/oxreact (new issue) | 11 to 14 ms render-thread cost per canvas frame caps pans at 30 Hz; late commits starve frame adoption (171 to 559 ms freezes) |
 | `oxreact-computed-style-forced-layout.md` | project-oxreact/oxreact (new issue) | `getComputedStyle` custom-property reads force a full layout, 3.7 ms per Excalidraw redraw |
+| `oxreact-scaled-clear-atlas.md` | project-oxreact/oxreact (new issue) | At display scale 2, scaled `clearRect` and background fills push a window-sized image into Vello's atlas per canvas per frame; the atlas fills, element bitmaps draw nothing (shape outlines vanish) and frames cost 3x (worked around in `app/`) |
+| `vello-atlas-silent-drop.md` | linebender/vello (new issue) | A full image atlas evicts once per resolve, then skips images silently; one large image can starve every later image in the scene |

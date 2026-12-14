@@ -168,6 +168,26 @@ npm run build:bench-prof   # unminified build for CPU profiles (panzoom.mjs --pr
                            # reuses the runtime build:bench compiled (target/), never compiles one
 ```
 
+### HiDPI and shape outlines
+
+`bench/headless-mutter.sh` takes `MON=WxH@R` and `SCALE=N` for the
+virtual monitor (mutter refuses scale 2 on 1280x800; use 2880x1800).
+`draw-rects.mjs` draws rectangles on an empty board and checks every
+outline in the screenshot and in the static canvas bitmap, after each
+shape, after Escape and after a redraw. It also reports input-to-frame
+latency from the frame timeline. Findings: `docs/zenbook-intel.md`.
+
+```sh
+MON=2880x1800@60 SCALE=2 bench/headless-mutter.sh \
+  node bench/draw-rects.mjs oxreact dist/excal-bench /tmp/rects --count 35
+# the same page in Chromium (device scale 2) or WebKitGTK (MiniBrowser):
+MON=2880x1800@60 SCALE=2 bench/headless-mutter.sh \
+  node bench/draw-rects.mjs chromium web-bench /tmp/rects-cr --scale 2
+# another pack without rebuilding the runtime (oxreact build ... --oxpak-out):
+... draw-rects.mjs oxreact dist/excal-bench /tmp/rects --pack other.oxpak
+EXCAL_BENCH_PACK=other.oxpak ... node bench/panzoom.mjs oxreact dist/excal-bench $F
+```
+
 The Chromium runs use the system Chrome (`/usr/bin/google-chrome-stable`)
 through `playwright-core`, headed under the same nested mutter, GPU on.
 
