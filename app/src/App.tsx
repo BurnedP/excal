@@ -1,9 +1,25 @@
+import { useMemo } from "react";
 import { Excalidraw } from "@excalidraw/excalidraw";
+import type { UIOptions } from "@excalidraw/excalidraw/types";
 import "@excalidraw/excalidraw/index.css";
+import { AppMenu } from "./components/AppMenu";
+import { AppWelcome } from "./components/AppWelcome";
 import { StatusBar } from "./components/StatusBar";
 import { useExcalDoc } from "./hooks/useExcalDoc";
-import { useShortcuts } from "./hooks/useShortcuts";
+import { useShortcuts, type ShortcutHandlers } from "./hooks/useShortcuts";
 import "./App.css";
+
+export const EXCALIDRAW_UI_OPTIONS: Partial<UIOptions> = {
+  canvasActions: {
+    loadScene: false,
+    saveToActiveFile: false,
+    export: { saveFileToDisk: false },
+    saveAsImage: true,
+    toggleTheme: true,
+    changeViewBackgroundColor: true,
+    clearCanvas: true,
+  },
+};
 
 export function App() {
   const {
@@ -24,12 +40,17 @@ export function App() {
     handleDiscardAndClose,
   } = useExcalDoc();
 
-  useShortcuts({
-    onSave: () => void handleSave(),
-    onSaveAs: () => void handleSaveAs(),
-    onOpen: () => void handleOpenWindow(),
-    onNew: () => void handleNewWindow(),
-  });
+  const fileActions = useMemo<ShortcutHandlers>(
+    () => ({
+      onSave: () => void handleSave(),
+      onSaveAs: () => void handleSaveAs(),
+      onOpen: () => void handleOpenWindow(),
+      onNew: () => void handleNewWindow(),
+    }),
+    [handleSave, handleSaveAs, handleOpenWindow, handleNewWindow],
+  );
+
+  useShortcuts(fileActions);
 
   return (
     <div className="excal-shell">
@@ -41,7 +62,7 @@ export function App() {
         onKeepMine={handleKeepMine}
         onRetry={handleRetry}
         onSaveHereAgain={() => void handleSaveHereAgain()}
-        onSaveAs={() => void handleSaveAs()}
+        onSaveAs={fileActions.onSaveAs}
         onDiscardAndClose={handleDiscardAndClose}
       />
       <div className="excal-canvas">
@@ -50,9 +71,16 @@ export function App() {
             initialData={initialData}
             onExcalidrawAPI={setApi}
             onChange={handleExcalidrawChange}
+            UIOptions={EXCALIDRAW_UI_OPTIONS}
             handleKeyboardGlobally
             autoFocus
-          />
+          >
+            <AppMenu actions={fileActions} />
+            <AppWelcome
+              onNew={fileActions.onNew}
+              onOpen={fileActions.onOpen}
+            />
+          </Excalidraw>
         )}
       </div>
     </div>
