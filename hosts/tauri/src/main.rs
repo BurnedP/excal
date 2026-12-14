@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_id;
 mod commands;
 mod paths;
 mod state;
@@ -36,6 +37,10 @@ fn main() {
         app_state.initial_path
     ));
 
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "linux")]
+    app_id::set_gtk_program_name(&context.config().identifier);
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
@@ -60,6 +65,6 @@ fn main() {
                 commands::handle_close_requested(window, api);
             }
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running excal tauri host");
 }

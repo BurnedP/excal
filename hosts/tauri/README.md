@@ -65,6 +65,10 @@ cargo run -p excal-tauri --no-default-features -- path/to/diagram.excalidraw
 
 WebKitGTK's DMA-BUF renderer often draws a blank window on NVIDIA proprietary drivers under Wayland. On Linux, `hosts/tauri/src/main.rs` sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` before Tauri starts whenever that environment variable is not already set. To override this behavior, export `WEBKIT_DISABLE_DMABUF_RENDERER=0` before launching.
 
+## Window app_id (dock icon)
+
+GNOME pairs a window with its launcher by the Wayland app_id, which must equal `dev.excal.app` (the `.desktop` file ID and its `StartupWMClass`). GTK takes the app_id from the GLib program name, which defaults to the executable's file name (`excal`, `excal-tauri`). `main.rs` sets the program name to the bundle identifier from `tauri.conf.json` before GTK starts (`src/app_id.rs`). Tauri's own `app.enableGTKAppId` would do the same but also registers the app on D-Bus as a single instance, which breaks one process per file.
+
 ## Offline CSP
 
 `tauri.conf.json` sets a Content Security Policy restricted to `'self'` (plus `data:` and `blob:` for Excalidraw's local image/clipboard handling and `'unsafe-inline'` for React inline styles). Remote network origins are blocked by construction.
