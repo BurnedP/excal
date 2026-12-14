@@ -161,7 +161,7 @@ paste works (checked through test-control with the clipboard reduced to
 those types). Test-control's in-memory clipboard keeps every type, and
 there the paste does nothing: Oxreact turns the custom
 `application/vnd.excalidraw.clipboard+json` type into a File item. That is
-an Oxreact bug, drafted in `docs/oxreact-upstream-issue.md` (not filed). No
+an Oxreact bug, drafted in `docs/upstream/oxreact-clipboard-custom-types.md` (not filed). No
 workaround on our side is needed while the system clipboard drops custom
 types.
 
