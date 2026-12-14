@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use oxreact_native::{Activation, App, CloseRequest, OpenTarget, WindowOptions};
+use oxreact_native::{Activation, ActivationSource, App, CloseRequest, OpenTarget, WindowOptions};
 use serde::Serialize;
 
 use crate::close::{CloseRequestAction, CloseTracker};
@@ -123,27 +123,61 @@ pub fn file_targets(launch: &Activation) -> Vec<PathBuf> {
         .collect()
 }
 
-/// `excal -- b.excalidraw` while excal runs: open (or focus) one window per
-/// file, or an empty window when there is none. Runs on the event loop, so
-/// the work is spawned.
-pub fn on_second_launch(app: &App, launch: &Activation) {
+/// Decide which windows to open or focus for a runtime activation.
+///
+/// `Initial` is handled by `on_setup` (the primary window loads the first file
+/// itself). Oxreact delivers a second CLI launch with file targets to both
+/// `on_open` and `on_second_launch` with the same `id`, so we dedupe on `id`.
+/// A `SecondLaunch` with no file targets opens an empty window; a `Desktop`
+/// activation with no file targets opens nothing.
+pub fn plan_activation<H>(windows: &Registry<H>, launch: &Activation) -> Vec<Option<PathBuf>> {
+    if launch.source == ActivationSource::Initial {
+        return Vec::new();
+    }
+    if !windows.claim_activation(launch.id) {
+        return Vec::new();
+    }
     let files = file_targets(launch);
+    if files.is_empty() {
+        if launch.source == ActivationSource::SecondLaunch {
+            return vec![None];
+        }
+        return Vec::new();
+    }
+    files.into_iter().map(Some).collect()
+}
+
+/// Shared handler for `Module::on_open` (Finder / Launch Services desktop
+/// opens on macOS, plus launches carrying file targets) and
+/// `Module::on_second_launch` (forwarded CLI launches). Runs on the event loop,
+/// so window creation is spawned.
+pub fn handle_activation(app: &App, launch: &Activation) {
+    let Some(windows) = app.state::<Windows>() else {
+        return;
+    };
+    let paths = plan_activation(&windows, launch);
+    if paths.is_empty() {
+        return;
+    }
     let app = app.clone();
     oxreact_native::runtime().spawn(async move {
-        let Some(windows) = app.state::<Windows>() else {
-            return;
-        };
-        let paths: Vec<Option<PathBuf>> = if files.is_empty() {
-            vec![None]
-        } else {
-            files.into_iter().map(Some).collect()
-        };
         for path in paths {
             if let Err(error) = open_or_focus(&app, &windows, path.as_deref()).await {
-                eprintln!("excal: second launch could not open a window: {error}");
+                eprintln!("excal: activation could not open a window: {error}");
             }
         }
     });
+}
+
+/// Finder / Launch Services open (macOS) or launch with matching file targets.
+pub fn on_open(app: &App, launch: &Activation) {
+    handle_activation(app, launch);
+}
+
+/// `excal -- b.excalidraw` while excal runs: open (or focus) one window per
+/// file, or an empty window when there is none.
+pub fn on_second_launch(app: &App, launch: &Activation) {
+    handle_activation(app, launch);
 }
 
 /// At startup the primary window shows the first file operand: claim it, so

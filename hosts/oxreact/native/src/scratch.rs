@@ -1,5 +1,8 @@
 //! Scratch files for untitled drawings:
-//! `$XDG_DATA_HOME/excal/scratch/untitled-YYYYMMDD-HHMMSS-<pid>-<4 random hex>.excalidraw`.
+//! - Linux: `$XDG_DATA_HOME/excal/scratch/untitled-YYYYMMDD-HHMMSS-<pid>-<4 random hex>.excalidraw`
+//!   (else `$HOME/.local/share/excal/scratch/...`)
+//! - macOS: `$HOME/Library/Application Support/excal/scratch/untitled-YYYYMMDD-HHMMSS-<pid>-<4 random hex>.excalidraw`
+//!
 //! The directory is created, the file is not.
 
 use std::collections::hash_map::RandomState;
@@ -13,20 +16,65 @@ use std::time::Instant;
 
 use excal_core::CoreError;
 
-/// `$XDG_DATA_HOME/excal/scratch` when `XDG_DATA_HOME` is absolute (the XDG
-/// spec says to ignore a relative one), else `$HOME/.local/share/excal/scratch`,
-/// else the temp dir.
-pub fn scratch_dir(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> PathBuf {
-    if let Some(xdg) = xdg_data_home.filter(|value| !value.is_empty()) {
-        let candidate = Path::new(xdg);
-        if candidate.is_absolute() {
-            return candidate.join("excal").join("scratch");
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    Linux,
+    MacOs,
+}
+
+impl Platform {
+    pub const fn current() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            Self::MacOs
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Self::Linux
         }
     }
-    if let Some(home) = home.filter(|value| !value.is_empty()) {
-        return Path::new(home).join(".local/share/excal/scratch");
+}
+
+/// Platform-aware scratch directory:
+/// - Linux: `$XDG_DATA_HOME/excal/scratch` when `XDG_DATA_HOME` is absolute
+///   (the XDG spec says to ignore a relative one), else
+///   `$HOME/.local/share/excal/scratch`, else `<temp>/excal/scratch`.
+/// - macOS: `$HOME/Library/Application Support/excal/scratch`, else
+///   `<temp>/excal/scratch`.
+pub fn scratch_dir_for(
+    platform: Platform,
+    xdg_data_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> PathBuf {
+    match platform {
+        Platform::MacOs => {
+            if let Some(home) = home.filter(|value| !value.is_empty()) {
+                return Path::new(home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("excal")
+                    .join("scratch");
+            }
+            std::env::temp_dir().join("excal").join("scratch")
+        }
+        Platform::Linux => {
+            if let Some(xdg) = xdg_data_home.filter(|value| !value.is_empty()) {
+                let candidate = Path::new(xdg);
+                if candidate.is_absolute() {
+                    return candidate.join("excal").join("scratch");
+                }
+            }
+            if let Some(home) = home.filter(|value| !value.is_empty()) {
+                return Path::new(home).join(".local/share/excal/scratch");
+            }
+            std::env::temp_dir().join("excal").join("scratch")
+        }
     }
-    std::env::temp_dir().join("excal").join("scratch")
+}
+
+/// Scratch directory for the current compilation target.
+pub fn scratch_dir(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> PathBuf {
+    scratch_dir_for(Platform::current(), xdg_data_home, home)
 }
 
 fn random_u16() -> u16 {
@@ -127,7 +175,11 @@ mod tests {
     #[test]
     fn scratch_dir_prefers_absolute_xdg_data_home() {
         assert_eq!(
-            scratch_dir(Some(OsStr::new("/data")), Some(OsStr::new("/home/u"))),
+            scratch_dir_for(
+                Platform::Linux,
+                Some(OsStr::new("/data")),
+                Some(OsStr::new("/home/u")),
+            ),
             PathBuf::from("/data/excal/scratch")
         );
     }
@@ -136,14 +188,57 @@ mod tests {
     fn scratch_dir_ignores_relative_or_empty_xdg_and_uses_home() {
         let expected = PathBuf::from("/home/u/.local/share/excal/scratch");
         assert_eq!(
-            scratch_dir(Some(OsStr::new("rel")), Some(OsStr::new("/home/u"))),
+            scratch_dir_for(
+                Platform::Linux,
+                Some(OsStr::new("rel")),
+                Some(OsStr::new("/home/u")),
+            ),
             expected
         );
         assert_eq!(
-            scratch_dir(Some(OsStr::new("")), Some(OsStr::new("/home/u"))),
+            scratch_dir_for(
+                Platform::Linux,
+                Some(OsStr::new("")),
+                Some(OsStr::new("/home/u")),
+            ),
             expected
         );
-        assert_eq!(scratch_dir(None, Some(OsStr::new("/home/u"))), expected);
+        assert_eq!(
+            scratch_dir_for(Platform::Linux, None, Some(OsStr::new("/home/u"))),
+            expected
+        );
+    }
+
+    #[test]
+    fn scratch_dir_on_macos_uses_application_support_and_keeps_scratch_segment() {
+        let expected = PathBuf::from("/Users/alice/Library/Application Support/excal/scratch");
+        assert_eq!(
+            scratch_dir_for(Platform::MacOs, None, Some(OsStr::new("/Users/alice"))),
+            expected
+        );
+        // XDG_DATA_HOME is ignored on macOS.
+        assert_eq!(
+            scratch_dir_for(
+                Platform::MacOs,
+                Some(OsStr::new("/custom/xdg")),
+                Some(OsStr::new("/Users/alice")),
+            ),
+            expected
+        );
+        // Empty or missing HOME falls back to temp_dir/excal/scratch.
+        let fallback = std::env::temp_dir().join("excal").join("scratch");
+        assert_eq!(
+            scratch_dir_for(Platform::MacOs, None, Some(OsStr::new(""))),
+            fallback
+        );
+        assert_eq!(scratch_dir_for(Platform::MacOs, None, None), fallback);
+
+        // Full allocated path keeps the `/excal/scratch/untitled-` segment the app matches on.
+        let mut allocated = HashSet::new();
+        let file = next_path_with(&expected, "20261213-160000", 777, &mut allocated, || 0x1a2b);
+        assert!(file
+            .to_string_lossy()
+            .contains("/excal/scratch/untitled-20261213-160000-777-1a2b.excalidraw"));
     }
 
     #[test]

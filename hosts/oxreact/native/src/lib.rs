@@ -190,6 +190,7 @@ pub fn modules() -> Vec<Module> {
         .manage(Scratch::default())
         .manage(CloseTracker::default())
         .setup(windows::on_setup)
+        .on_open(windows::on_open)
         .on_second_launch(windows::on_second_launch)
         .on_close_requested(windows::on_close_requested)
         .commands(handlers![
@@ -211,5 +212,7 @@ pub fn modules() -> Vec<Module> {
         ])]
 }
 
+#[cfg(test)]
+mod activation_tests;
 #[cfg(test)]
 mod registry_tests;

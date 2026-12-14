@@ -210,9 +210,53 @@ fn default_new_file_permissions() -> Option<Permissions> {
 }
 
 #[cfg(unix)]
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SyncDirPlatform {
+    Linux,
+    MacOs,
+}
+
+#[cfg(unix)]
+impl SyncDirPlatform {
+    const fn current() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            Self::MacOs
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Self::Linux
+        }
+    }
+}
+
+#[cfg(unix)]
+fn classify_dir_sync_error(platform: SyncDirPlatform, err: std::io::Error) -> std::io::Result<()> {
+    match (platform, err.raw_os_error()) {
+        (SyncDirPlatform::MacOs, Some(libc::EINVAL | libc::ENOTSUP | libc::ENOTTY)) => Ok(()),
+        _ => Err(err),
+    }
+}
+
+#[cfg(unix)]
 fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+
     let dir_file = File::open(dir)?;
-    dir_file.sync_all()
+    let fd = dir_file.as_raw_fd();
+    loop {
+        // SAFETY: `fd` is an open directory descriptor owned by `dir_file` for this call.
+        let rc = unsafe { libc::fsync(fd) };
+        if rc == 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        return classify_dir_sync_error(SyncDirPlatform::current(), err);
+    }
 }
 
 #[cfg(not(unix))]
@@ -294,5 +338,49 @@ mod tests {
                 other => panic!("expected Io(PermissionDenied), got {other:?}"),
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn classify_dir_sync_error_handles_macos_and_linux_strictness() {
+        for benign in [libc::EINVAL, libc::ENOTSUP, libc::ENOTTY] {
+            assert!(
+                classify_dir_sync_error(
+                    SyncDirPlatform::MacOs,
+                    std::io::Error::from_raw_os_error(benign),
+                )
+                .is_ok(),
+                "macOS must treat errno {benign} on directory fsync as non-fatal"
+            );
+            let linux_err = classify_dir_sync_error(
+                SyncDirPlatform::Linux,
+                std::io::Error::from_raw_os_error(benign),
+            )
+            .expect_err("Linux must return every directory fsync error");
+            assert_eq!(linux_err.raw_os_error(), Some(benign));
+        }
+
+        for fatal in [libc::EIO, libc::EBADF, libc::EROFS, libc::ENOSPC] {
+            for platform in [SyncDirPlatform::Linux, SyncDirPlatform::MacOs] {
+                let err =
+                    classify_dir_sync_error(platform, std::io::Error::from_raw_os_error(fatal))
+                        .expect_err("fatal I/O errors must be returned on all platforms");
+                assert_eq!(err.raw_os_error(), Some(fatal));
+            }
+        }
+
+        let synthetic = classify_dir_sync_error(
+            SyncDirPlatform::MacOs,
+            std::io::Error::other("non-os error"),
+        )
+        .expect_err("non-os errors must not be swallowed");
+        assert_eq!(synthetic.kind(), ErrorKind::Other);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_dir_succeeds_on_real_directory() {
+        let dir = tempdir().expect("tempdir");
+        sync_dir(dir.path()).expect("sync_dir on tempdir");
     }
 }
