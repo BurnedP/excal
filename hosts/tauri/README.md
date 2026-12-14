@@ -63,7 +63,7 @@ cargo run -p excal-tauri --no-default-features -- path/to/diagram.excalidraw
 
 ## NVIDIA + Wayland note
 
-WebKitGTK's DMA-BUF renderer often draws a blank window on NVIDIA proprietary drivers under Wayland. On Linux, `hosts/tauri/src/main.rs` sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` before Tauri starts whenever that environment variable is not already set. To override this behavior, export `WEBKIT_DISABLE_DMABUF_RENDERER=0` before launching.
+WebKitGTK's DMA-BUF renderer often draws a blank window on NVIDIA proprietary drivers under Wayland. On Linux, `hosts/tauri/src/main.rs` sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` before Tauri starts when the NVIDIA kernel driver is loaded (`/proc/driver/nvidia/version` or `/sys/module/nvidia` exists) and the variable is not already set (`src/webkit_env.rs`). Other GPUs keep the DMA-BUF renderer: on Intel Iris Xe at scale 2 turning it off makes pointer-to-frame about 6 times slower (`docs/zenbook-tauri.md`). An explicit `WEBKIT_DISABLE_DMABUF_RENDERER=0` or `=1` in the environment always wins.
 
 ## Window app_id (dock icon)
 

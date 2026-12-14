@@ -4,6 +4,7 @@ mod app_id;
 mod commands;
 mod paths;
 mod state;
+mod webkit_env;
 
 use std::time::Instant;
 
@@ -20,11 +21,14 @@ fn main() {
     let started_at = Instant::now();
 
     // WebKitGTK's DMA-BUF renderer often produces a blank window on NVIDIA
-    // proprietary drivers under Wayland. Disable it unless the caller
-    // explicitly chose a value.
+    // proprietary drivers under Wayland. Disable it there unless the caller
+    // explicitly chose a value; keep it elsewhere (much faster on Intel).
     #[cfg(target_os = "linux")]
-    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
-        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    if webkit_env::should_disable_dmabuf(
+        std::env::var_os(webkit_env::DMABUF_VAR).is_some(),
+        webkit_env::nvidia_driver_loaded(std::path::Path::new("/")),
+    ) {
+        std::env::set_var(webkit_env::DMABUF_VAR, "1");
     }
 
     let debug = is_debug_enabled();
