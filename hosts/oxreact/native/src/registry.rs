@@ -9,10 +9,12 @@
 //! Watchers leave the registry by value and are dropped by the caller after
 //! the lock is released: dropping a watcher joins its thread.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+
+const MAX_SEEN_ACTIVATIONS: usize = 1024;
 
 use excal_core::Watcher;
 use oxreact_native::AppWindowId;
@@ -54,10 +56,18 @@ pub struct Released {
     pub watch: Option<LiveWatch>,
 }
 
+#[derive(Default)]
+struct SeenActivations {
+    ids: HashSet<u64>,
+    order: VecDeque<u64>,
+}
+
 pub struct Registry<H> {
     slots: Mutex<BTreeMap<AppWindowId, Slot<H>>>,
     /// Documents whose window is being created right now.
     opening: Mutex<HashSet<PathBuf>>,
+    /// Activation IDs already claimed by `on_open` or `on_second_launch`.
+    seen_activations: Mutex<SeenActivations>,
     next_watch: AtomicU64,
     next_label: AtomicU64,
 }
@@ -82,9 +92,31 @@ impl<H> Default for Registry<H> {
         Self {
             slots: Mutex::default(),
             opening: Mutex::default(),
+            seen_activations: Mutex::default(),
             next_watch: AtomicU64::new(1),
             next_label: AtomicU64::new(1),
         }
+    }
+}
+
+impl<H> Registry<H> {
+    /// Claim activation `id` for handling. Returns `true` the first time `id`
+    /// is seen and `false` when another callback already claimed it.
+    pub fn claim_activation(&self, id: u64) -> bool {
+        let mut seen = self
+            .seen_activations
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if !seen.ids.insert(id) {
+            return false;
+        }
+        seen.order.push_back(id);
+        if seen.order.len() > MAX_SEEN_ACTIVATIONS {
+            if let Some(oldest) = seen.order.pop_front() {
+                seen.ids.remove(&oldest);
+            }
+        }
+        true
     }
 }
 
