@@ -60,3 +60,10 @@ The excal repo's `hosts/oxreact/bench/panzoom.mjs` with
 `bench/fixtures/synthetic-5000.excalidraw` and `--zooms 1,0.3,fit`, or any
 page that creates a few hundred 1000x700 canvases, draws into each, and
 blits them onto a visible canvas.
+
+**Addendum (2026-12-14, Intel Iris Xe, scale 2):** on a laptop with
+Intel Iris Xe (Mesa ANV, shared system memory, 15 GiB RAM) at display
+scale 2, the 663-element file panics with `wgpu error: Out of Memory` as
+soon as the view zooms out to show the whole drawing (10.3 %), in 3 of 3
+sessions. Element canvases are 4 times larger at scale 2. On the RTX 3070
+at scale 1 the same file survives at 20 %. Details: `docs/zenbook-intel.md`.
