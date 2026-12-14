@@ -12,3 +12,7 @@ Rule: do not message an agy-worktree agent with a correction. Wait for its repor
 ## 2026-12-13: `pkill -f` / `pgrep -f | kill` matches its own shell
 Pattern: twice today, `pkill -f "<path>"` and `kill $(pgrep -f "<path>")` killed the Bash tool's own shell (exit 144), because the shell's command line contains the pattern.
 Rule: select processes by name, then filter: `ps -C excal -o pid=,args= | grep <file> | awk '{print $1}' | xargs -r kill -TERM`. Never `-f` with a pattern that appears in the same command.
+
+## 2026-12-13: test builds shared the installed app's ID and hijacked into the user's session
+Pattern: `dist/excal-bench` had `identifier: dev.excal.app`, the same as the installed excal. Single instance is keyed by that ID, so measure.mjs launches were handed to Agustin's running excal (open on his Simulación map) and opened throwaway windows on his desktop. drive.mjs escaped only because `--test-control` skips single instance.
+Rule: every non-production build gets its own identifier (`oxreact.bench.config.ts` -> `dev.excal.app.bench`). Before any live test, `ps -C excal` to know whether the user has the app open.

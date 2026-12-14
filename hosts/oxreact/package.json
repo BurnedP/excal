@@ -8,7 +8,7 @@
     "build:web": "npm --prefix ../../app run build -- --outDir ../hosts/oxreact/web --emptyOutDir",
     "build": "oxreact build && sync",
     "build:bench-web": "node bench/build-bench-web.mjs",
-    "build:bench": "npm run build:bench-web && oxreact build --skip-app-build --dist web-bench --developer-hooks --no-installer --out dist/excal-bench && sync",
+    "build:bench": "npm run build:bench-web && oxreact build --config oxreact.bench.config.ts --skip-app-build --dist web-bench --developer-hooks --no-installer --out dist/excal-bench && sync",
     "test": "cargo test --manifest-path native/Cargo.toml"
   },
   "devDependencies": {
