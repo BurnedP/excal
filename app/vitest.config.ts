@@ -10,8 +10,8 @@ export default defineConfig({
     },
     coverage: {
       provider: "v8",
-      include: ["src/state/**/*.ts"],
-      exclude: ["src/state/**/*.test.ts"],
+      include: ["src/state/**/*.ts", "src/input/**/*.ts"],
+      exclude: ["src/state/**/*.test.ts", "src/input/**/*.test.ts"],
     },
   },
 });
