@@ -21,7 +21,7 @@ export function rewriteAtomically(path, contents) {
   renameSync(temp, path);
 }
 
-async function connect(sock) {
+export async function connect(sock) {
   for (let i = 0; i < 400; i++) {
     try {
       return await new Promise((resolve, reject) => {
@@ -36,7 +36,7 @@ async function connect(sock) {
   throw new Error("no test-control socket");
 }
 
-function rpcClient(socket) {
+export function rpcClient(socket) {
   let nextId = 1;
   let buffer = "";
   const pending = new Map();
@@ -62,7 +62,8 @@ function rpcClient(socket) {
     });
 }
 
-export async function start(binary, file, evidence, prefix) {
+/** `extraArgs` go before `--test-control`, e.g. `--inspect=127.0.0.1:9339`. */
+export async function start(binary, file, evidence, prefix, extraArgs = []) {
   mkdirSync(evidence, { recursive: true });
   const results = [];
   const record = (name, ok, detail) => {
@@ -70,7 +71,7 @@ export async function start(binary, file, evidence, prefix) {
     console.error(`${ok ? "PASS" : "FAIL"} ${name} ${JSON.stringify(detail)}`);
   };
   const sock = `/tmp/excal-oxreact-${process.pid}.sock`;
-  const child = spawn(binary, ["--test-control", sock, "--", file], {
+  const child = spawn(binary, [...extraArgs, "--test-control", sock, "--", file], {
     env: { ...process.env, OXREACT_CONSOLE: "1" },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -129,10 +130,12 @@ export async function start(binary, file, evidence, prefix) {
         return true; })()`, w),
   };
 
-  async function finish() {
+  /** Quit, wait up to `graceMs` for a clean exit (it writes OXREACT_FRAME_TIMELINE), then kill. */
+  async function finish(graceMs = 500) {
     await rpc("app.quit").catch(() => {});
-    await sleep(500);
-    if (child.exitCode === null) child.kill("SIGKILL");
+    const end = Date.now() + graceMs;
+    while (child.exitCode === null && child.signalCode === null && Date.now() < end) await sleep(50);
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     writeFileSync(join(evidence, `${prefix}-results.json`), JSON.stringify(results, null, 2) + "\n");
     const logLines = lines.filter((l) => /EXCAL|excal:|oxreact-gpu|error|panic/i.test(l)).map((l) => l.slice(0, 400));
     writeFileSync(join(evidence, `${prefix}-log.txt`), logLines.join("\n") + "\n");

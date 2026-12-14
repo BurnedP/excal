@@ -152,6 +152,24 @@ packed on this runtime and measured with the same script today, gives
 436 to 438 MiB, so the gap is the environment of the run, not app/.
 Compare RSS only within one session.
 
+### Pan and zoom
+
+Frame times while panning and zooming, Oxreact against Chromium, and the
+per-stage split from Oxreact's frame timeline. Method, numbers and what to
+change: `docs/perf-pan-zoom.md`.
+
+```sh
+bench/headless-mutter.sh node bench/panzoom.mjs oxreact  dist/excal-bench $F --runs 3 --out ox.json
+bench/headless-mutter.sh node bench/panzoom.mjs chromium web-bench        $F --runs 3 --out cr.json
+node bench/panzoom-report.mjs ox.json cr.json        # markdown tables
+bench/headless-mutter.sh node bench/pan-artifacts.mjs oxreact dist/excal-bench $F /tmp/out --select one --delta 100
+bench/headless-mutter.sh node bench/canvas-micro.mjs oxreact target/oxreact-runtime/target/dist/oxreact-app-runtime
+npm run build:bench-prof   # unminified build for CPU profiles (panzoom.mjs --profile)
+```
+
+The Chromium runs use the system Chrome (`/usr/bin/google-chrome-stable`)
+through `playwright-core`, headed under the same nested mutter, GPU on.
+
 ## Clipboard
 
 A real Ctrl+C / Ctrl+V between two windows goes through the system

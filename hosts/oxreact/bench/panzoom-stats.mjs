@@ -1,0 +1,118 @@
+// Statistics for the pan/zoom bench: frame cadence from the page probe, and
+// the per-stage split from Oxreact's frame timeline (OXREACT_FRAME_TIMELINE).
+export const VSYNC_MS = 1000 / 60;
+
+export function quantile(xs, q) {
+  if (xs.length === 0) return null;
+  const sorted = [...xs].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
+}
+
+export const median = (xs) => quantile(xs, 0.5);
+const round = (x, digits = 1) => (x === null || x === undefined ? null : +x.toFixed(digits));
+
+/** p50 / p95 / max of a list of milliseconds, rounded. */
+export function spread(xs) {
+  return { n: xs.length, p50: round(quantile(xs, 0.5)), p95: round(quantile(xs, 0.95)), max: round(xs.length ? Math.max(...xs) : null) };
+}
+
+/** Frames missed at 60 Hz: an interval of k vsyncs hides k - 1 frames. */
+export function droppedFrames(intervals) {
+  return intervals.reduce((sum, ms) => sum + Math.max(0, Math.round(ms / VSYNC_MS) - 1), 0);
+}
+
+function intervals(times) {
+  const out = [];
+  for (let i = 1; i < times.length; i++) out.push(times[i] - times[i - 1]);
+  return out;
+}
+
+/**
+ * Page-side numbers of one burst. The window runs from the first wheel event
+ * the page saw to the end of the last static render the burst caused.
+ */
+export function pageStats(probe) {
+  const { rafs, renders, wheels } = probe;
+  if (wheels.length === 0) return { error: "no wheel events reached the page" };
+  const from = wheels[0];
+  const lastRender = renders.filter((r) => r.t0 >= from).at(-1);
+  const to = Math.max(wheels.at(-1), lastRender ? lastRender.t0 + lastRender.ms : 0);
+  const inWindow = rafs.filter((t) => t >= from && t <= to + VSYNC_MS);
+  const gaps = intervals(inWindow);
+  const burst = renders.filter((r) => r.t0 >= from);
+  return {
+    wheelsSeen: wheels.length,
+    spanMs: round(to - from),
+    rafGap: spread(gaps),
+    dropped: droppedFrames(gaps),
+    renders: burst.length,
+    renderMs: spread(burst.map((r) => r.ms)),
+    renderTaskMs: spread(burst.map((r) => r.taskMs)),
+    renderMsTotal: round(burst.reduce((s, r) => s + r.ms, 0)),
+    draws: spread(burst.map((r) => r.draws)),
+  };
+}
+
+const ms = (ns) => ns / 1e6;
+
+/**
+ * Oxreact timeline numbers of one burst: rendered frames latched between the
+ * first wheel of the burst and `tailMs` after its last one.
+ *  - present: gap between submits of consecutive frames with new pixels
+ *  - docWait: vsync of the tick the frame was committed for, to the
+ *    document starting its paint (rAF callbacks and whatever JS task held
+ *    the document thread when the tick came)
+ *  - paint:   document paint and commit
+ *  - render:  render thread latch to end of encode; holds the canvas command
+ *    replay (Vello raster of the static canvas), the window scene encode and
+ *    its GPU submission
+ *  - submit:  end of encode to present returned
+ *  - stale:   ticks in the window that spent over 2 ms on the render thread
+ *    (draining canvas submits) yet adopted no new document frame, so the
+ *    screen kept the old picture; staleRender is their render-thread time
+ */
+export function timelineStats(timeline, wheelRange, tailMs = 300) {
+  const wheels = timeline.inputs.filter((i) => i.kind === "wheel").slice(wheelRange[0], wheelRange[1]);
+  if (wheels.length === 0) return { error: "no wheel inputs in the timeline range" };
+  const from = wheels[0].receivedNs;
+  const to = wheels.at(-1).receivedNs + tailMs * 1e6;
+  const ticks = timeline.frames.filter((f) => f.latchNs >= from && f.latchNs <= to);
+  const frames = ticks.filter((f) => f.rendered && f.submitNs);
+  const vsyncOf = new Map(timeline.frames.map((f) => [f.sequence, f.vsyncNs]));
+  const stale = ticks.filter((f) => !f.rendered && f.encodeEndNs && f.encodeEndNs - f.latchNs > 2e6);
+  if (frames.length === 0) return { error: "no rendered frames" };
+  // Trim the idle tail: keep frames up to the last one that follows another within 100 ms.
+  let end = frames.length;
+  while (end > 1 && frames[end - 1].submitNs - frames[end - 2].submitNs > 100e6) end -= 1;
+  const used = frames.slice(0, end);
+  const gaps = intervals(used.map((f) => ms(f.submitNs)));
+  const stage = (pick) => spread(used.map(pick));
+  return {
+    wheels: wheels.length,
+    frames: used.length,
+    spanMs: round(ms(used.at(-1).submitNs - from)),
+    present: spread(gaps),
+    dropped: droppedFrames(gaps),
+    onTime: used.filter((f) => f.submitNs <= f.presentAtNs).length,
+    ticks: ticks.length,
+    stale: stale.length,
+    staleRender: spread(stale.map((f) => ms(f.encodeEndNs - f.latchNs))),
+    docWait: stage((f) => ms(f.paintStartNs - (vsyncOf.get(f.commitSequence) ?? f.vsyncNs))),
+    paint: stage((f) => ms(f.commitNs - f.paintStartNs)),
+    render: stage((f) => ms(f.encodeEndNs - f.latchNs)),
+    submit: stage((f) => ms(f.submitNs - f.encodeEndNs)),
+  };
+}
+
+/** Median over runs of every numeric leaf, keyed by the same path. */
+export function medianOf(runs) {
+  const first = runs.find((r) => r && typeof r === "object");
+  if (first === undefined) return runs[0];
+  if (typeof first !== "object") return median(runs.filter((r) => typeof r === "number"));
+  const out = {};
+  for (const key of Object.keys(first)) {
+    const values = runs.map((r) => r?.[key]).filter((v) => v !== undefined && v !== null);
+    out[key] = typeof values[0] === "number" ? median(values) : typeof values[0] === "object" ? medianOf(values) : values[0];
+  }
+  return out;
+}
