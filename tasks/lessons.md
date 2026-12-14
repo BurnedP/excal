@@ -16,3 +16,7 @@ Rule: select processes by name, then filter: `ps -C excal -o pid=,args= | grep <
 ## 2026-12-13: test builds shared the installed app's ID and hijacked into the user's session
 Pattern: `dist/excal-bench` had `identifier: dev.excal.app`, the same as the installed excal. Single instance is keyed by that ID, so measure.mjs launches were handed to Agustin's running excal (open on his Simulación map) and opened throwaway windows on his desktop. drive.mjs escaped only because `--test-control` skips single instance.
 Rule: every non-production build gets its own identifier (`oxreact.bench.config.ts` -> `dev.excal.app.bench`). Before any live test, `ps -C excal` to know whether the user has the app open.
+
+## 2026-12-14: `rm -rf $S/*` flagged on athens (subagent command)
+Pattern: a subagent ran or proposed `rm -rf $S/*`. With S empty or unset that is `rm -rf /*`. Nothing was lost (system intact), but only a guard stood between the command and the root filesystem.
+Rule: never `rm -rf` a variable-built path without `${VAR:?}` and a prefix check (`case "$S" in /tmp/claude-1000/*) ;; *) exit 1;; esac`). Delete the directory itself and recreate it, never `$VAR/*`. Put this line in every brief that involves temp directories.
