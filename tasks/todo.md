@@ -22,3 +22,10 @@ Team: Apollo orchestrates and merges. Neon (Gemini 4 Neon High via agy) takes ro
 
 ## Later (UX)
 - [ ] Close on a moved/deleted file saves edits to scratch and closes silently. Tell the user where they went (notification or a "recovered drawings" entry on next launch).
+
+## macOS (2026-12-13)
+- [x] on_open for Finder opens while running, dedupe by activation id (also fixes double-fire on Linux second launch)
+- [x] Scratch dir ~/Library/Application Support/excal/scratch; dir fsync guard; app icon; Info.plist keys
+- [x] CI `macos.yml` (manual): first run green in 5 min. core 40/40 incl. FSEvents watcher + APFS dir fsync, native 35/35, app tests, excal.app ad-hoc signed, artifact 91 MiB
+- [ ] Run excal.app on a real Mac: render, Finder double-click, Open With, Cmd+S/Cmd+Q, close-saves
+- [ ] Distribution to others: Apple Developer ID ($99/yr) + notarization (Oxreact supports signing.macOS.identity / notaryProfile)
