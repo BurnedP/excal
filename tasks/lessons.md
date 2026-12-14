@@ -8,3 +8,7 @@ Fixed 2026-12-13 in claude-sync `bin/agy-run`: worktree paths now derive from `g
 ## 2026-12-13: a correction sent to an agy-worktree agent near its finish arrives after it ends
 Pattern: SendMessage to a running agy-worktree agent was queued, the agent finished first, then the harness resumed it with the message. The resume used the brief's `--cwd` (main checkout) and created a fresh worktree off main, without the agent's own branch: wasted quota and a stray branch. The correction was not even needed (the agent had matched the names already).
 Rule: do not message an agy-worktree agent with a correction. Wait for its report, diff the branch, then fix small things yourself or spawn agy-write with `--cwd <its worktree> --resume <conversation id>`. Contract names that two parallel agents must share go in the brief of BOTH, copied from the code that exists, before launch.
+
+## 2026-12-13: `pkill -f` / `pgrep -f | kill` matches its own shell
+Pattern: twice today, `pkill -f "<path>"` and `kill $(pgrep -f "<path>")` killed the Bash tool's own shell (exit 144), because the shell's command line contains the pattern.
+Rule: select processes by name, then filter: `ps -C excal -o pid=,args= | grep <file> | awk '{print $1}' | xargs -r kill -TERM`. Never `-f` with a pattern that appears in the same command.
