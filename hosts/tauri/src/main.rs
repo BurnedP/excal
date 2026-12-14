@@ -4,6 +4,7 @@ mod app_id;
 mod commands;
 mod paths;
 mod state;
+#[cfg(target_os = "linux")]
 mod webkit_env;
 
 use std::time::Instant;
