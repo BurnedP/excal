@@ -164,7 +164,8 @@ bench/headless-mutter.sh node bench/panzoom.mjs chromium web-bench        $F --r
 node bench/panzoom-report.mjs ox.json cr.json        # markdown tables
 bench/headless-mutter.sh node bench/pan-artifacts.mjs oxreact dist/excal-bench $F /tmp/out --select one --delta 100
 bench/headless-mutter.sh node bench/canvas-micro.mjs oxreact target/oxreact-runtime/target/dist/oxreact-app-runtime
-npm run build:bench-prof   # unminified build for CPU profiles (panzoom.mjs --profile)
+npm run build:bench-prof   # unminified build for CPU profiles (panzoom.mjs --profile);
+                           # reuses the runtime build:bench compiled (target/), never compiles one
 ```
 
 The Chromium runs use the system Chrome (`/usr/bin/google-chrome-stable`)

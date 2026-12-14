@@ -14,8 +14,13 @@
 // target/oxreact-runtime/target/dist/oxreact-app-runtime.
 // Configs: n in 0, 60, 600, 5000 with s=1 i=1; then n=600 with s=2 (two
 // redraws per frame), with i=0 (no second canvas), and n=0 / n=600 with
-// c=1 (clearRect before the opaque background fill). MICRO_CONFIGS (JSON)
-// overrides the list.
+// c=1 (clearRect before the opaque background fill), w = cached canvas
+// width. MICRO_CONFIGS (JSON) overrides the list.
+//
+// Caveat (2026-12-14): on Oxreact 0.6.1 in the nested headless mutter, most
+// runs of this canvas-only page stop getting frames and fail after 60 s
+// (2 of 11 rAF runs finished; timer runs present nothing). See
+// docs/upstream/oxreact-canvas-frame-pacing.md. Chromium runs are reliable.
 import { spawn, execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -34,10 +39,10 @@ const CONFIGS = process.env.MICRO_CONFIGS ? JSON.parse(process.env.MICRO_CONFIGS
   { n: 0, s: 1, i: 1 }, { n: 60, s: 1, i: 1 }, { n: 600, s: 1, i: 1 }, { n: 5000, s: 1, i: 1 },
   { n: 600, s: 2, i: 1 }, { n: 600, s: 1, i: 0 }, { n: 0, s: 1, i: 1, c: 1 }, { n: 600, s: 1, i: 1, c: 1 },
 ];
-const query = (c, t) => `n=${c.n}&s=${c.s}&i=${c.i}&d=${c.d ?? 0}&c=${c.c ?? 0}&t=${t}&frames=150`;
+const query = (c, t) => `n=${c.n}&s=${c.s}&i=${c.i}&d=${c.d ?? 0}&c=${c.c ?? 0}&w=${c.w ?? 130}&t=${t}&frames=150`;
 
 function summarize(micro, timeline) {
-  const out = { t: micro.timer ? "timer" : "raf", n: micro.n, s: micro.s, i: micro.i, c: micro.c, rafGap: spread(micro.gaps), dropped: droppedFrames(micro.gaps), js: spread(micro.js) };
+  const out = { t: micro.timer ? "timer" : "raf", n: micro.n, s: micro.s, i: micro.i, c: micro.c, w: micro.w, rafGap: spread(micro.gaps), dropped: droppedFrames(micro.gaps), js: spread(micro.js) };
   if (!timeline) return out;
   // Ticks after the page's 800 ms start delay, minus the first 10.
   const all = timeline.frames.slice(10, -2);

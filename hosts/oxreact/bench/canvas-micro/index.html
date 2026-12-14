@@ -28,15 +28,17 @@ const touchDom = q.get("d") === "1", tickSpan = document.getElementById("tick");
 const timer = q.get("t") === "timer";
 // c = 1 clears the canvas before the opaque background fill.
 const clearFirst = q.get("c") === "1";
+// w = cached canvas width in px (height 0.7 w), like Excalidraw's element canvases.
+const spriteW = Number(q.get("w") ?? 130), spriteH = Math.round(spriteW * 0.7);
 const W = innerWidth, H = innerHeight;
 const stat = document.getElementById("static"), inter = document.getElementById("interactive");
 for (const c of [stat, inter]) { c.width = W; c.height = H; c.style.width = `${W}px`; c.style.height = `${H}px`; }
 const sprites = Array.from({ length: n }, (_, k) => {
   const c = document.createElement("canvas");
-  c.width = 130; c.height = 90;
+  c.width = spriteW; c.height = spriteH;
   const g = c.getContext("2d");
-  g.strokeStyle = "#1e1e1e"; g.lineWidth = 2; g.strokeRect(5, 5, 120, 80);
-  g.fillStyle = k % 2 ? "#a5d8ff" : "#ffec99"; g.fillRect(8, 8, 114, 74);
+  g.strokeStyle = "#1e1e1e"; g.lineWidth = 2; g.strokeRect(5, 5, spriteW - 10, spriteH - 10);
+  g.fillStyle = k % 2 ? "#a5d8ff" : "#ffec99"; g.fillRect(8, 8, spriteW - 16, spriteH - 16);
   g.fillStyle = "#1e1e1e"; g.font = "16px sans-serif"; g.fillText(`node ${k}`, 20, 50);
   return c;
 });
@@ -51,7 +53,7 @@ function redraw(offset) {
   for (let k = 0; k < n; k++) {
     ctx.save();
     const x = (k % cols) * cell + offset, y = Math.floor(k / cols) * cell * 0.7;
-    ctx.drawImage(sprites[k], 0, 0, 130, 90, x, y, cell * 0.9, cell * 0.62);
+    ctx.drawImage(sprites[k], 0, 0, spriteW, spriteH, x, y, cell * 0.9, cell * 0.62);
     ctx.restore();
   }
 }
@@ -71,7 +73,7 @@ function tick() {
   frame += 1;
   if (frame <= frames) { if (!timer) requestAnimationFrame(tick); return; }
   clearInterval(interval);
-  console.log(`MICRO ${JSON.stringify({ n, s, i: withInteractive, d: touchDom, c: clearFirst, timer, frames, W, H, gaps, js })}`);
+  console.log(`MICRO ${JSON.stringify({ n, s, i: withInteractive, d: touchDom, c: clearFirst, w: spriteW, timer, frames, W, H, gaps, js })}`);
 }
 let interval = null;
 setTimeout(() => (timer ? (interval = setInterval(tick, 1000 / 60)) : requestAnimationFrame(tick)), 800);

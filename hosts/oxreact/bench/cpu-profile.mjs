@@ -18,6 +18,10 @@ export const KEY_FUNCTIONS = [
   "handle", // Excalidraw AppWheel.handle (the wheel listener)
   "componentDidUpdate", // Excalidraw App.componentDidUpdate, calls onChange
   "handleExcalidrawChange", // app/ onChange handler
+  "getSelectionColor", // getComputedStyle on every interactive render
+  "getComputedStyle", // style read; forces a layout on Oxreact after DOM changes
+  "_renderInteractiveScene", // selection, handles, scrollbars
+  "getBudget", // toolbar RegionCluster measure in a layout effect
 ];
 
 function index(profile) {
