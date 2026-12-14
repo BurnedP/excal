@@ -73,6 +73,19 @@ GNOME pairs a window with its launcher by the Wayland app_id, which must equal `
 
 `tauri.conf.json` sets a Content Security Policy restricted to `'self'` (plus `data:` and `blob:` for Excalidraw's local image/clipboard handling and `'unsafe-inline'` for React inline styles). Remote network origins are blocked by construction.
 
+## Bench build
+
+The bench scripts in `hosts/oxreact/bench/` (`draw-rects.mjs tauri`, `panzoom.mjs tauri`) need the page to expose `window.__excalBench`, which only the bench web build has. Embed that build instead of `app/dist` through `TAURI_CONFIG`, and copy the binary aside before the next normal build overwrites it:
+
+```bash
+(cd hosts/oxreact && node bench/build-bench-web.mjs)      # -> hosts/oxreact/web-bench
+TAURI_CONFIG='{"build":{"frontendDist":"../oxreact/web-bench"}}' cargo build --release -p excal-tauri
+cp target/release/excal-tauri /tmp/excal-tauri-bench
+cargo build --release -p excal-tauri                      # back to app/dist
+```
+
+WebKitWebDriver starts the binary itself and attaches to its webview (`TAURI_WEBVIEW_AUTOMATION=true`, set by the scripts). Run them inside `hosts/oxreact/bench/headless-mutter.sh`. Method and results: `docs/zenbook-tauri.md`.
+
 ## Tests and checks
 
 ```bash

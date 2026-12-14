@@ -6,8 +6,12 @@
 //   hm.sh node bench/draw-rects.mjs oxreact  dist/excal-bench <outDir> [options]
 //   hm.sh node bench/draw-rects.mjs chromium web-bench        <outDir> [options]
 //   hm.sh node bench/draw-rects.mjs webkit   web-bench        <outDir> [options]
+//   hm.sh node bench/draw-rects.mjs tauri    <excal-tauri bench binary> <outDir> [options]
 // webkit = WebKitGTK (the engine of the Tauri host on Linux): MiniBrowser
-// driven by WebKitWebDriver, at the compositor's scale.
+// driven by WebKitWebDriver, at the compositor's scale. tauri = the Tauri
+// host itself, a build that embeds web-bench (see hosts/tauri/README.md),
+// driven by WebKitWebDriver too. Both also record page-side input latency
+// (page-latency.mjs); tauri also records the process tree's memory.
 //
 // Options:
 //   --count N         rectangles (default 40)
@@ -20,6 +24,7 @@
 //   --shots all|end   screenshot after every rectangle (default) or at the end
 //   --raf             record requestAnimationFrame gaps in the page while
 //                     drawing (for engines without a frame timeline)
+//   --no-latency      webkit/tauri: skip the page latency probe
 //   --report EXPR     page expression (returning a JSON string) evaluated at
 //                     the end, stored as result.report (for --inject probes)
 // Output: result.json in outDir (per-shot outline checks, input latency from
@@ -30,13 +35,15 @@ import { join, resolve } from "node:path";
 import { sleep, start } from "./harness.mjs";
 import { decodePng } from "./png-diff.mjs";
 import { VSYNC_MS, spread } from "./panzoom-stats.mjs";
+import { LATENCY_PROBE, latencySummary } from "./page-latency.mjs";
+import { WEBKIT_KEYS, childOf, miniBrowser, pointerAction, tauriApp, tauriEnv, treeMemory, webdriver } from "./webkit-webdriver.mjs";
 
 const EMPTY = JSON.stringify({ type: "excalidraw", version: 2, source: "bench", elements: [], appState: { viewBackgroundColor: "#ffffff" }, files: {} });
 
 function parseArgs(argv) {
   const [runtime, target, outDir, ...rest] = argv;
-  if (!["oxreact", "chromium", "webkit"].includes(runtime) || !target || !outDir) {
-    console.error("usage: node bench/draw-rects.mjs oxreact|chromium|webkit <binary|web-dir> <outDir> [options]");
+  if (!["oxreact", "chromium", "webkit", "tauri"].includes(runtime) || !target || !outDir) {
+    console.error("usage: node bench/draw-rects.mjs oxreact|chromium|webkit|tauri <binary|web-dir> <outDir> [options]");
     process.exit(1);
   }
   const opt = (name, fallback) => {
@@ -48,6 +55,7 @@ function parseArgs(argv) {
     runtime, target: resolve(target), outDir: resolve(outDir), count: Number(opt("--count", 40)), w, h,
     scale: Number(opt("--scale", 1)), pack: opt("--pack", null), inject: opt("--inject", null),
     moves: Number(opt("--moves", 12)), shots: opt("--shots", "all"), report: opt("--report", null), raf: rest.includes("--raf"),
+    noLatency: rest.includes("--no-latency"),
   };
 }
 
@@ -192,59 +200,49 @@ async function chromiumSession(args, work) {
   };
 }
 
-const WEBKIT_KEYS = { Escape: "\uE00C" };
-
-/** WebKitGTK through WebKitWebDriver (W3C WebDriver over loopback HTTP). */
-async function webkitSession(args, work) {
-  const { spawn } = await import("node:child_process");
-  const { server, url } = await serveEmpty(args.target, work);
-  const port = 4400 + (process.pid % 500);
-  const driver = spawn("WebKitWebDriver", [`--port=${port}`], { stdio: "ignore" });
-  const base = `http://127.0.0.1:${port}`;
-  const call = async (method, path, body) => {
-    const res = await fetch(base + path, { method, headers: { "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
-    const json = await res.json();
-    if (!res.ok) throw new Error(`${method} ${path}: ${JSON.stringify(json.value)}`);
-    return json.value;
-  };
-  let session = null;
-  for (let i = 0; i < 100 && !session; i++) {
-    try {
-      session = await call("POST", "/session", { capabilities: { alwaysMatch: { browserName: "MiniBrowser",
-        "webkitgtk:browserOptions": { binary: "/usr/lib/webkit2gtk-4.1/MiniBrowser", args: ["--automation"] } } } });
-    } catch (error) {
-      if (!/fetch failed|ECONNREFUSED/.test(String(error.cause ?? error))) throw error;
-      await sleep(100);
-    }
-  }
-  const id = session.sessionId;
-  const s = (path) => `/session/${id}${path}`;
-  await call("POST", s("/window/rect"), { width: args.w, height: args.h + 80 });
-  await call("POST", s("/url"), { url });
-  const evalJs = (js) => call("POST", s("/execute/sync"), { script: `return (${js});`, args: [] });
-  for (let i = 0; i < 600 && !(await evalJs("Boolean(window.__excalBench && window.__excalBench.api)")); i++) await sleep(100);
-  await sleep(800);
-  const actions = (list) => call("POST", s("/actions"), { actions: list });
-  const kind = { down: "pointerDown", up: "pointerUp", move: "pointerMove" };
+/** A WebKitWebDriver session as a draw-rects session (MiniBrowser or the Tauri host). */
+function webdriverRunner(wd, info, extra = {}) {
   return {
-    info: { engine: "webkitgtk", version: await evalJs("navigator.userAgent") },
-    eval: async (js) => JSON.parse(await evalJs(js)),
-    key: (k) => actions([{ type: "key", id: "kb", actions: [{ type: "keyDown", value: WEBKIT_KEYS[k] ?? k }, { type: "keyUp", value: WEBKIT_KEYS[k] ?? k }] }]),
-    pointer: (k, x, y) => actions([{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions: [
-      k === "move" ? { type: "pointerMove", x: Math.round(x), y: Math.round(y), origin: "viewport", duration: 0 } : { type: kind[k], button: 0 }] }]),
-    screenshot: async (path) => {
-      const buffer = Buffer.from(await call("GET", s("/screenshot")), "base64");
-      writeFileSync(path, buffer);
-      return buffer;
-    },
-    idle: () => call("POST", s("/execute/async"), { script: "const done = arguments[0]; requestAnimationFrame(() => requestAnimationFrame(done));", args: [] }),
-    async close() {
-      await call("DELETE", s("")).catch(() => {});
-      driver.kill();
-      server.close();
-      return null;
-    },
+    info,
+    eval: wd.eval,
+    key: (k) => wd.actions([{ type: "key", id: "kb", actions: [{ type: "keyDown", value: WEBKIT_KEYS[k] ?? k }, { type: "keyUp", value: WEBKIT_KEYS[k] ?? k }] }]),
+    pointer: (k, x, y) => wd.actions([{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions: [pointerAction(k, x, y)] }]),
+    screenshot: wd.screenshot,
+    idle: wd.idle,
+    ...extra,
   };
+}
+
+/** WebKitGTK alone: MiniBrowser on the web build. */
+async function webkitSession(args, work) {
+  const { server, url } = await serveEmpty(args.target, work);
+  const wd = await webdriver(miniBrowser());
+  await wd.call("POST", wd.s("/window/rect"), { width: args.w, height: args.h + 80 });
+  await wd.call("POST", wd.s("/url"), { url });
+  await wd.waitFor("Boolean(window.__excalBench && window.__excalBench.api)");
+  await sleep(800);
+  const info = { engine: "webkitgtk", version: await wd.evalJs("navigator.userAgent") };
+  return webdriverRunner(wd, info, { async close() { await wd.close(); server.close(); return null; } });
+}
+
+/**
+ * The Tauri host itself (a bench build that embeds web-bench), started by
+ * WebKitWebDriver on an empty file passed after "--". XDG data and cache
+ * go to the work dir, so scratch files and WebKit caches stay out of $HOME.
+ */
+async function tauriSession(args, work) {
+  const file = join(work, "empty.excalidraw");
+  writeFileSync(file, EMPTY);
+  const wd = await webdriver(tauriApp(args.target, file), tauriEnv(work));
+  const resized = await wd.call("POST", wd.s("/window/rect"), { width: args.w, height: args.h }).then(() => true, (e) => String(e));
+  await wd.waitFor("Boolean(window.__excalBench && window.__excalBench.api)");
+  await sleep(800);
+  const info = { engine: "tauri", version: await wd.evalJs("navigator.userAgent"), resized,
+    title: await wd.evalJs("document.title"), dmabufDisabled: process.env.WEBKIT_DISABLE_DMABUF_RENDERER ?? "(host default)" };
+  return webdriverRunner(wd, info, {
+    memory: () => treeMemory(childOf(wd.driverPid)),
+    async close() { await wd.close(); return null; },
+  });
 }
 
 async function drawRect(s, box, moves) {
@@ -284,7 +282,7 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   mkdirSync(args.outDir, { recursive: true });
   const work = mkdtempSync(join(tmpdir(), "excal-rects-"));
-  const sessions = { oxreact: oxreactSession, chromium: chromiumSession, webkit: webkitSession };
+  const sessions = { oxreact: oxreactSession, chromium: chromiumSession, webkit: webkitSession, tauri: tauriSession };
   const s = await sessions[args.runtime](args, work);
   const shots = [];
   let timeline = null;
@@ -293,6 +291,7 @@ async function main() {
     if (args.inject) result.injected = await s.eval(readFileSync(resolve(args.inject), "utf8"));
     result.viewport = await s.eval(`JSON.stringify({ w: innerWidth, h: innerHeight, dpr: devicePixelRatio,
       canvas: (() => { const c = document.querySelector("canvas.excalidraw__canvas.static"); return [c.width, c.height]; })() })`);
+    if ((args.runtime === "webkit" || args.runtime === "tauri") && !args.noLatency) result.latencyProbe = await s.eval(LATENCY_PROBE);
     if (args.raf) {
       await s.eval(`(() => { const t = (window.__rafTimes = []); const loop = (now) => { if (t.length < 20000) t.push(now); requestAnimationFrame(loop); };
         requestAnimationFrame(loop); return "true"; })()`);
@@ -314,6 +313,8 @@ async function main() {
       const gaps = times.slice(1).map((t, k) => t - times[k]);
       result.raf = { ...spread(gaps), over25: gaps.filter((g) => g > 25).length };
     }
+    if (result.latencyProbe) result.pageLatency = latencySummary(await s.eval("__lat.take()"), spread);
+    if (s.memory) result.memory = s.memory();
     // Deselect, then a fresh render of the same view (1 px scroll nudge and back).
     await s.key("Escape", "Escape");
     await sleep(300);
@@ -352,7 +353,8 @@ async function main() {
   };
   result.latency = inputLatency(timeline);
   writeFileSync(join(args.outDir, "result.json"), JSON.stringify(result, null, 2) + "\n");
-  console.log(JSON.stringify({ viewport: result.viewport, summary: result.summary, report: result.report, raf: result.raf, latency: result.latency }));
+  console.log(JSON.stringify({ info: { ...result.info, gpuLines: undefined }, viewport: result.viewport, summary: result.summary, report: result.report, raf: result.raf,
+    latency: result.latency, pageLatency: result.pageLatency, memory: result.memory && { rssMiB: result.memory.rssMiB, pssMiB: result.memory.pssMiB } }));
 }
 
 await main();

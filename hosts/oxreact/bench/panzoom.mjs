@@ -3,6 +3,9 @@
 //
 //   bench/headless-mutter.sh node bench/panzoom.mjs oxreact  dist/excal-bench <fixture> [options]
 //   bench/headless-mutter.sh node bench/panzoom.mjs chromium web-bench        <fixture> [options]
+//   bench/headless-mutter.sh node bench/panzoom.mjs tauri    <excal-tauri bench binary> <fixture> [options]
+// tauri drives the Tauri host through WebKitWebDriver (webkit-webdriver.mjs)
+// and records the process tree's memory after each burst.
 //
 // Options:
 //   --runs N          sessions (a fresh launch each), default 3
@@ -16,6 +19,9 @@
 //                     without rebuilding; default: leave what the build set
 //   --inject FILE     evaluate this script in the page after load, to try an
 //                     app-level change without rebuilding
+//   --synthetic-wheel dispatch the wheel events from the page
+//                     (synthetic-wheel.mjs) instead of the runtime's input;
+//                     always on for tauri
 //
 // Per zoom level and per gesture (pan, zoom) one session does: set the view
 // through the editor API, wait 1.5 s (element caches settle), one unmeasured
@@ -30,6 +36,8 @@ import { join, resolve } from "node:path";
 import { summarizeProfile } from "./cpu-profile.mjs";
 import { sleep } from "./harness.mjs";
 import { chromiumDriver, oxreactDriver, POINTER } from "./panzoom-drivers.mjs";
+import { tauriPanzoomDriver } from "./webkit-webdriver.mjs";
+import { syntheticBurst } from "./synthetic-wheel.mjs";
 import { PROBE_SOURCE } from "./panzoom-probe.mjs";
 import { medianOf, pageStats, timelineStats, VSYNC_MS } from "./panzoom-stats.mjs";
 
@@ -37,8 +45,8 @@ const BURST = 120;
 
 function parseArgs(argv) {
   const [runtime, target, fixture, ...rest] = argv;
-  if (!["oxreact", "chromium"].includes(runtime) || !target || !fixture) {
-    console.error("usage: node bench/panzoom.mjs oxreact|chromium <binary|web-dir> <fixture> [--runs N] [--zooms 1,0.3,fit] [--out FILE] [--profile]");
+  if (!["oxreact", "chromium", "tauri"].includes(runtime) || !target || !fixture) {
+    console.error("usage: node bench/panzoom.mjs oxreact|chromium|tauri <binary|web-dir> <fixture> [--runs N] [--zooms 1,0.3,fit] [--out FILE] [--profile]");
     process.exit(1);
   }
   const opt = (name, fallback) => {
@@ -53,6 +61,7 @@ function parseArgs(argv) {
     chrome: opt("--chrome", "/usr/bin/google-chrome-stable"),
     throttle: opt("--throttle", null),
     inject: opt("--inject", null),
+    syntheticWheel: rest.includes("--synthetic-wheel"),
   };
 }
 
@@ -68,6 +77,11 @@ function zoomDeltas(zoom) {
 
 /** Send one wheel event per vsync, on schedule, without waiting for replies. */
 async function paced(driver, deltas, ctrl, counter) {
+  if (driver.syntheticWheel) {
+    await syntheticBurst(driver, deltas, ctrl, POINTER, sleep);
+    counter.wheels += deltas.length;
+    return;
+  }
   const t0 = performance.now();
   const sent = [];
   for (let i = 0; i < deltas.length; i++) {
@@ -112,9 +126,15 @@ async function burst(driver, { gesture, zoom, counter, profile }) {
 
 async function session(args, run) {
   const work = mkdtempSync(join(tmpdir(), "excal-panzoom-"));
-  const driver = args.runtime === "oxreact"
-    ? await oxreactDriver({ binary: args.target, fixture: args.fixture, work, profilePort: args.profile ? 9339 : null })
-    : await chromiumDriver({ webDir: args.target, fixture: args.fixture, chrome: args.chrome });
+  const drivers = {
+    oxreact: () => oxreactDriver({ binary: args.target, fixture: args.fixture, work, profilePort: args.profile ? 9339 : null }),
+    chromium: () => chromiumDriver({ webDir: args.target, fixture: args.fixture, chrome: args.chrome }),
+    tauri: () => tauriPanzoomDriver({ binary: args.target, fixture: args.fixture, work, pointer: POINTER }),
+  };
+  const driver = await drivers[args.runtime]();
+  // WebKitWebDriver's wheel actions are unusable (synthetic-wheel.mjs); the
+  // other runtimes use the page-side wheel too with --synthetic-wheel.
+  if (args.runtime === "tauri" || args.syntheticWheel) driver.syntheticWheel = true;
   const counter = { wheels: 0 };
   const bursts = [];
   let closed = {};
@@ -129,6 +149,7 @@ async function session(args, run) {
       for (const gesture of ["pan", "zoom"]) {
         const result = await burst(driver, { gesture, zoom, counter, profile: args.profile });
         console.error(`run ${run} ${gesture} @${zoom}: ${JSON.stringify(result.page)}`);
+        if (driver.memory) result.memory = driver.memory();
         bursts.push(result);
       }
     }
@@ -152,7 +173,7 @@ const medians = runs[0].bursts.map((b, i) => ({
   timeline: runs[0].bursts[i].timeline ? medianOf(runs.map((r) => r.bursts[i].timeline)) : undefined,
 }));
 const report = {
-  runtime: args.runtime, fixture: args.fixture.replace(/^.*\//, ""), runs: args.runs, profile: args.profile,
+  runtime: args.runtime, wheelInput: args.runtime === "tauri" || args.syntheticWheel ? "page" : "runtime", fixture: args.fixture.replace(/^.*\//, ""), runs: args.runs, profile: args.profile,
   inject: args.inject ? args.inject.replace(/^.*\//, "") : null,
   info: runs[0].info, throttled: runs[0].throttled, medians, all: runs,
 };
