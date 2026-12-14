@@ -1,0 +1,82 @@
+# macOS build and tests (Apple Silicon).
+#
+# Manual trigger only: macOS runners bill at 10x the minutes on a private repo,
+# so this never runs on push. Run it from the Actions tab or:
+#   gh workflow run macos.yml && gh run watch
+#
+# Output: an ad-hoc-signed excal.app (zipped with ditto so the signature
+# survives) and the .dmg, as a workflow artifact. Unsigned for distribution:
+# first launch needs right-click -> Open.
+
+name: macOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "25"
+          cache: npm
+          cache-dependency-path: |
+            app/package-lock.json
+            hosts/oxreact/package-lock.json
+
+      - name: Rust toolchain
+        run: rustup show && cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            hosts/oxreact/native -> target
+
+      # The core is where platform differences can lose data (FSEvents vs
+      # inotify, F_FULLFSYNC on directories). Run it first and fail fast.
+      - name: excal-core tests
+        run: cargo test -p excal-core
+
+      - name: Oxreact native module tests
+        run: cargo test --manifest-path hosts/oxreact/native/Cargo.toml
+
+      - name: App tests
+        working-directory: app
+        run: |
+          npm ci
+          npm test
+
+      - name: Build excal.app
+        working-directory: hosts/oxreact
+        run: |
+          npm ci
+          npm run build
+
+      - name: Package
+        working-directory: hosts/oxreact/dist
+        run: |
+          ls -la . installers || true
+          APP=$(ls -d *.app | head -1)
+          codesign --verify --deep --verbose=2 "$APP"
+          ditto -c -k --keepParent "$APP" excal-macos-arm64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: excal-macos-arm64
+          path: |
+            hosts/oxreact/dist/excal-macos-arm64.zip
+            hosts/oxreact/dist/installers/*.dmg
+          if-no-files-found: error
+          retention-days: 14
