@@ -116,3 +116,82 @@ export function medianOf(runs) {
   }
   return out;
 }
+
+const SPLIT_STAGES = [
+  "latch", "drain", "canvas", "decode", "vello", "alloc", "velloGpu", "upload", "residency", "retire",
+  "encode", "prepare", "paths", "pathsGpu", "windowWait", "windowGpu", "present", "acquire", "presentGpu",
+];
+const SPLIT_COUNTS = [
+  "canvases", "emptyCanvases", "rasters", "emptyRasters", "rasterPixels", "drawImages", "imagePixels",
+  "hairlines", "uploadBytes", "allocBytes",
+];
+
+/** Stage times of one tick's split in ms, with the remainders no stage names. */
+function splitStages(split) {
+  const us = split.us;
+  const out = Object.fromEntries(SPLIT_STAGES.map((k) => [k, us[k] / 1000]));
+  // What the named sub-stages leave of their parent.
+  out.replay = (us.canvas - us.decode - us.vello - us.alloc - us.velloGpu) / 1000;
+  out.latchOther = (us.latch - us.drain - us.retire) / 1000;
+  out.drainOther = (us.drain - us.canvas - us.upload) / 1000;
+  out.encodeOther = (us.encode - us.prepare - us.windowWait - us.windowGpu) / 1000;
+  out.renderThread = (us.latch + us.encode) / 1000;
+  out.tick = (us.latch + us.encode + us.present) / 1000;
+  return out;
+}
+
+/**
+ * Render-thread split of one burst (OXREACT_RENDER_TIMING): over the frames
+ * timelineStats uses, p50 / p95 per stage and per count; the cost of stale
+ * ticks; and per canvas, split into the canvases redrawn every frame (the
+ * window-sized static, interactive and new-element canvases: ids replayed
+ * in at least a quarter as many ticks as the most frequent one) and the
+ * rest (element caches, which can be larger than the window).
+ */
+export function renderSplitStats(timeline, wheelRange, tailMs = 300) {
+  const wheels = timeline.inputs.filter((i) => i.kind === "wheel").slice(wheelRange[0], wheelRange[1]);
+  if (wheels.length === 0) return { error: "no wheel inputs in the timeline range" };
+  const from = wheels[0].receivedNs;
+  const to = wheels.at(-1).receivedNs + tailMs * 1e6;
+  const ticks = timeline.frames.filter((f) => f.latchNs >= from && f.latchNs <= to && f.split);
+  if (ticks.length === 0) return { error: "no split in the timeline (OXREACT_RENDER_TIMING unset?)" };
+  let frames = ticks.filter((f) => f.rendered && f.submitNs);
+  let end = frames.length;
+  while (end > 1 && frames[end - 1].submitNs - frames[end - 2].submitNs > 100e6) end -= 1;
+  frames = frames.slice(0, end);
+  const stale = ticks.filter((f) => !f.rendered && splitStages(f.split).renderThread > 2);
+  const stages = {};
+  const names = [...SPLIT_STAGES, "replay", "latchOther", "drainOther", "encodeOther", "renderThread", "tick"];
+  const perFrame = frames.map((f) => splitStages(f.split));
+  for (const k of names) stages[k] = spread(perFrame.map((s) => s[k]));
+  const counts = {};
+  for (const k of SPLIT_COUNTS) counts[k] = spread(frames.map((f) => f.split.counts[k]));
+  const canvases = ticks.flatMap((f) => f.split.canvases);
+  const seen = new Map();
+  for (const c of canvases) seen.set(c.id, (seen.get(c.id) ?? 0) + 1);
+  const most = Math.max(0, ...seen.values());
+  const everyFrame = (c) => seen.get(c.id) >= most / 4;
+  const group = (list) => ({
+    perFrame: round(list.length / Math.max(1, frames.length), 2),
+    us: spread(list.map((c) => c.us / 1000)),
+    vello: spread(list.map((c) => c.velloUs / 1000)),
+    gpu: spread(list.map((c) => c.gpuUs / 1000)),
+    images: spread(list.map((c) => c.images)),
+    empty: list.filter((c) => c.rasters > 0 && c.rasters === c.emptyRasters).length,
+    sizes: [...new Set(list.map((c) => `${c.w}x${c.h}`))].slice(0, 4).join(" "),
+  });
+  const window = canvases.filter(everyFrame);
+  const element = canvases.filter((c) => !everyFrame(c));
+  const span = frames.length > 1 ? ms(frames.at(-1).submitNs - frames[0].submitNs) : null;
+  return {
+    frames: frames.length,
+    ticks: ticks.length,
+    fps: span ? round(((frames.length - 1) * 1000) / span) : null,
+    stale: stale.length,
+    staleMs: spread(stale.map((f) => splitStages(f.split).renderThread)),
+    stages,
+    counts,
+    windowCanvases: group(window),
+    elementCanvases: group(element),
+  };
+}

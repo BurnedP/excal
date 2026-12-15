@@ -30,6 +30,10 @@
 //   zoom: Ctrl+wheel, 60 out then 60 in, to half the zoom and back (or, at
 //         the 0.1 minimum, to 2.5x and back)
 // The fixture is copied to a temp dir; nothing is written back.
+// With OXREACT_RENDER_TIMING=1 (or sync) in the environment, a forked runtime
+// that has the render timing adds a per-burst "split" (renderSplitStats):
+// render-thread stage times, canvas counts and per-canvas costs.
+// node bench/render-split-report.mjs prints it.
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -39,7 +43,7 @@ import { chromiumDriver, oxreactDriver, POINTER } from "./panzoom-drivers.mjs";
 import { tauriPanzoomDriver } from "./webkit-webdriver.mjs";
 import { syntheticBurst } from "./synthetic-wheel.mjs";
 import { PROBE_SOURCE } from "./panzoom-probe.mjs";
-import { medianOf, pageStats, timelineStats, VSYNC_MS } from "./panzoom-stats.mjs";
+import { medianOf, pageStats, renderSplitStats, timelineStats, VSYNC_MS } from "./panzoom-stats.mjs";
 
 const BURST = 120;
 
@@ -157,7 +161,11 @@ async function session(args, run) {
     closed = await driver.close();
   }
   if (closed.timeline) {
-    for (const b of bursts) b.timeline = timelineStats(closed.timeline, b.range);
+    for (const b of bursts) {
+      b.timeline = timelineStats(closed.timeline, b.range);
+      // Only with OXREACT_RENDER_TIMING set for the runtime.
+      if (closed.timeline.frames.some((f) => f.split)) b.split = renderSplitStats(closed.timeline, b.range);
+    }
   }
   return { run, info: driver.info, throttled, bursts };
 }
@@ -171,11 +179,13 @@ const medians = runs[0].bursts.map((b, i) => ({
   visible: b.visible,
   page: medianOf(runs.map((r) => r.bursts[i].page)),
   timeline: runs[0].bursts[i].timeline ? medianOf(runs.map((r) => r.bursts[i].timeline)) : undefined,
+  split: runs[0].bursts[i].split ? medianOf(runs.map((r) => r.bursts[i].split)) : undefined,
 }));
 const report = {
   runtime: args.runtime, wheelInput: args.runtime === "tauri" || args.syntheticWheel ? "page" : "runtime", fixture: args.fixture.replace(/^.*\//, ""), runs: args.runs, profile: args.profile,
   inject: args.inject ? args.inject.replace(/^.*\//, "") : null,
-  info: runs[0].info, throttled: runs[0].throttled, medians, all: runs,
+  info: runs[0].info, throttled: runs[0].throttled, renderTiming: process.env.OXREACT_RENDER_TIMING ?? null,
+  label: process.env.EXCAL_BENCH_LABEL ?? null, medians, all: runs,
 };
 if (args.out) writeFileSync(args.out, JSON.stringify(report, null, 2) + "\n");
 console.log(JSON.stringify(args.profile ? runs[0].bursts.map((b) => ({ gesture: b.gesture, zoom: b.zoom, cpu: b.cpu })) : medians, null, 2));
