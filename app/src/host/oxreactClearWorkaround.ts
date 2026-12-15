@@ -28,6 +28,17 @@
 // right after resetting the transform, with no clip, and the wrapper cannot
 // see Oxreact's clip stack, so the fill rule stays limited to that canvas.
 
+/**
+ * Whether the page needs this workaround. Builds on our Oxreact fork
+ * (hosts/oxreact/forked-runtime.mjs sets VITE_EXCAL_OXREACT_FORK) do not:
+ * the fork resets the canvas scene for a full-bitmap clearRect under any
+ * axis-aligned transform and for an opaque fill that covers the bitmap.
+ * Builds on the stock 0.6.1 runtime still do.
+ */
+export function needsScaledClearWorkaround(env: { readonly VITE_EXCAL_OXREACT_FORK?: string }): boolean {
+  return !env.VITE_EXCAL_OXREACT_FORK;
+}
+
 export interface Transform2D {
   readonly a: number;
   readonly b: number;

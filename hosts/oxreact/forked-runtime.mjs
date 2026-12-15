@@ -125,7 +125,12 @@ function build(kind) {
   const plan = builds[kind];
   checkoutSource();
   installDomCompiler();
-  run(plan.prepare[0], plan.prepare[1], { cwd: host });
+  // The page skips workarounds for runtime bugs the fork fixes
+  // (app/src/host/oxreactClearWorkaround.ts).
+  run(plan.prepare[0], plan.prepare[1], {
+    cwd: host,
+    env: { ...process.env, VITE_EXCAL_OXREACT_FORK: pin.commit },
+  });
   swapIn();
   try {
     run("npx", ["--no-install", "oxreact", ...plan.oxreact], {

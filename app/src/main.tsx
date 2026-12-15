@@ -6,7 +6,7 @@ import { App } from "./App";
 import { installWheelNormalizer } from "./input/wheel";
 import { isOxreactRuntime } from "./host/oxreact";
 import { installHairlineWorkaround } from "./host/oxreactCanvasWorkaround";
-import { installScaledClearWorkaround } from "./host/oxreactClearWorkaround";
+import { installScaledClearWorkaround, needsScaledClearWorkaround } from "./host/oxreactClearWorkaround";
 
 installWheelNormalizer(window);
 
@@ -16,8 +16,11 @@ if (isOxreactRuntime() && typeof CanvasRenderingContext2D !== "undefined") {
   installHairlineWorkaround(CanvasRenderingContext2D.prototype as never);
   // At a display scale above 1, Oxreact 0.6.1 drops element bitmaps (shapes
   // lose their outlines) and copies every window-sized canvas into Vello's
-  // image atlas each frame; see host/oxreactClearWorkaround.ts.
-  installScaledClearWorkaround(CanvasRenderingContext2D.prototype as never);
+  // image atlas each frame; see host/oxreactClearWorkaround.ts. Our fork
+  // fixes this in the runtime.
+  if (needsScaledClearWorkaround(import.meta.env)) {
+    installScaledClearWorkaround(CanvasRenderingContext2D.prototype as never);
+  }
 }
 
 const rootEl = document.getElementById("root");
