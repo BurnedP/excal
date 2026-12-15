@@ -29,3 +29,9 @@ Team: Apollo orchestrates and merges. Neon (Gemini 4 Neon High via agy) takes ro
 - [x] CI `macos.yml` (manual): first run green in 5 min. core 40/40 incl. FSEvents watcher + APFS dir fsync, native 35/35, app tests, excal.app ad-hoc signed, artifact 91 MiB
 - [ ] Run excal.app on a real Mac: render, Finder double-click, Open With, Cmd+S/Cmd+Q, close-saves
 - [ ] Distribution to others: Apple Developer ID ($99/yr) + notarization (Oxreact supports signing.macOS.identity / notaryProfile)
+
+## Renderer optimization (2026-12-15, Agustin's go; map: docs/diagrams/render-optimization-avenues.excalidraw)
+Order: A0 first, then the B avenues by expected impact, each measured before/after against the same baseline. Pareto: stop when the next avenue costs more than it returns. Opus does the work (Neon weekly quota at 4%). Work in a `perf` branch off the fork's `excal`; excal side in `~/Projects/excal-fork-runtime`.
+- [ ] A0. Split render-thread time per stage (drain, Vello encode, raster, composite), per canvas, release build. Baseline at scale 1 and 2.
+- [ ] Rank B1..B7 (+ C1, cheap) by measured share; then implement in that order with a before/after number each.
+- [ ] Stop rule: 60 Hz pan/zoom on the large fixture at scale 1, or two avenues in a row under 10% gain.
