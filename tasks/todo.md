@@ -33,6 +33,8 @@ Team: Apollo orchestrates and merges. Neon (Gemini 4 Neon High via agy) takes ro
 
 ## Renderer optimization (2026-12-15, Agustin's go; map: docs/diagrams/render-optimization-avenues.excalidraw)
 Order: A0 first, then the B avenues by expected impact, each measured before/after against the same baseline. Pareto: stop when the next avenue costs more than it returns. Opus does the work (Neon weekly quota at 4%). Work in a `perf` branch off the fork's `excal`; excal side in `~/Projects/excal-fork-runtime`.
-- [ ] A0. Split render-thread time per stage (drain, Vello encode, raster, composite), per canvas, release build. Baseline at scale 1 and 2.
+- [x] A0. Split render-thread time per stage (drain, Vello encode, raster, composite), per canvas, release build. Baseline at scale 1 and 2.
+- [x] A0 result (docs/perf-render-thread.md): 10.5 of 12.9 ms is Vello re-allocating its image atlas every frame (empty scenes shrink it to 1x1). New order: B0 keep atlas -> B1 pacing -> C1 -> B3 -> B9 reuse textures -> B7. B2/B4/B5 < 1-2 ms after B0, B6 ~0.
+- [ ] B0 keep Vello's atlas (real fix + freeze check at scale 2)
 - [ ] Rank B1..B7 (+ C1, cheap) by measured share; then implement in that order with a before/after number each.
 - [ ] Stop rule: 60 Hz pan/zoom on the large fixture at scale 1, or two avenues in a row under 10% gain.
