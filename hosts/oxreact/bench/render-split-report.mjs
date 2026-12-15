@@ -33,8 +33,8 @@ function table(reports, columns, title) {
 
 function countTable(reports) {
   const rows = [
-    "| Run | Fixture | Gesture | Zoom | Canvases / frame | Empty | Rasters | Raster MPx | drawImage | Image MPx | Uploads KB | Window canvas ms (Vello CPU) | Element canvases / frame, ms each | Stale ticks |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| Run | Fixture | Gesture | Zoom | Canvases / frame | Empty | Rasters | Raster MPx | drawImage | Image MPx | Uploads KB | Window canvas ms (Vello CPU) | Element canvases / frame, ms each | Stale ticks | Images dropped (burst) |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
   for (const r of reports) {
     for (const m of r.medians) {
@@ -44,7 +44,7 @@ function countTable(reports) {
       const mpx = (x) => (x ? (x.p50 / 1e6).toFixed(2) : "-");
       const w = s.windowCanvases;
       const e = s.elementCanvases;
-      rows.push(`| ${r.mode ?? "-"} | ${label(r, m)} | ${fmt(c.canvases.p50)} | ${fmt(c.emptyCanvases.p50)} | ${fmt(c.rasters.p50)} | ${mpx(c.rasterPixels)} | ${fmt(c.drawImages.p50)} | ${mpx(c.imagePixels)} | ${c.uploadBytes ? (c.uploadBytes.p50 / 1024).toFixed(0) : "-"} | ${pp(w.us)} (${fmt(w.vello.p50)}) | ${fmt(e.perFrame)}, ${fmt(e.us.p50)} | ${fmt(s.stale)} |`);
+      rows.push(`| ${r.mode ?? "-"} | ${label(r, m)} | ${fmt(c.canvases.p50)} | ${fmt(c.emptyCanvases.p50)} | ${fmt(c.rasters.p50)} | ${mpx(c.rasterPixels)} | ${fmt(c.drawImages.p50)} | ${mpx(c.imagePixels)} | ${c.uploadBytes ? (c.uploadBytes.p50 / 1024).toFixed(0) : "-"} | ${pp(w.us)} (${fmt(w.vello.p50)}) | ${fmt(e.perFrame)}, ${fmt(e.us.p50)} | ${fmt(s.stale)} | ${fmt(s.totals?.droppedImages)} |`);
     }
   }
   return `### Canvas work per presented frame (p50)\n\n${rows.join("\n")}`;

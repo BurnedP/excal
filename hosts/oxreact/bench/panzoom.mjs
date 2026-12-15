@@ -167,7 +167,12 @@ async function session(args, run) {
       if (closed.timeline.frames.some((f) => f.split)) b.split = renderSplitStats(closed.timeline, b.range);
     }
   }
-  return { run, info: driver.info, throttled, bursts };
+  // Images Vello dropped from a full atlas over the whole session (warm-ups,
+  // zoom changes and settles included), with OXREACT_RENDER_TIMING.
+  const droppedImages = closed.timeline?.frames.some((f) => f.split)
+    ? closed.timeline.frames.reduce((n, f) => n + (f.split?.counts.droppedImages ?? 0), 0)
+    : undefined;
+  return { run, info: driver.info, throttled, droppedImages, bursts };
 }
 
 const args = parseArgs(process.argv.slice(2));

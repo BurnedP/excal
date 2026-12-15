@@ -123,7 +123,7 @@ const SPLIT_STAGES = [
 ];
 const SPLIT_COUNTS = [
   "canvases", "emptyCanvases", "rasters", "emptyRasters", "rasterPixels", "drawImages", "imagePixels",
-  "hairlines", "uploadBytes", "allocBytes",
+  "hairlines", "uploadBytes", "allocBytes", "droppedImages",
 ];
 
 /** Stage times of one tick's split in ms, with the remainders no stage names. */
@@ -165,7 +165,9 @@ export function renderSplitStats(timeline, wheelRange, tailMs = 300) {
   const perFrame = frames.map((f) => splitStages(f.split));
   for (const k of names) stages[k] = spread(perFrame.map((s) => s[k]));
   const counts = {};
-  for (const k of SPLIT_COUNTS) counts[k] = spread(frames.map((f) => f.split.counts[k]));
+  for (const k of SPLIT_COUNTS) counts[k] = spread(frames.map((f) => f.split.counts[k] ?? 0));
+  // Totals over every tick of the burst, rendered or not.
+  const totals = Object.fromEntries(SPLIT_COUNTS.map((k) => [k, ticks.reduce((n, f) => n + (f.split.counts[k] ?? 0), 0)]));
   const canvases = ticks.flatMap((f) => f.split.canvases);
   const seen = new Map();
   for (const c of canvases) seen.set(c.id, (seen.get(c.id) ?? 0) + 1);
@@ -191,6 +193,7 @@ export function renderSplitStats(timeline, wheelRange, tailMs = 300) {
     staleMs: spread(stale.map((f) => splitStages(f.split).renderThread)),
     stages,
     counts,
+    totals,
     windowCanvases: group(window),
     elementCanvases: group(element),
   };
