@@ -67,7 +67,10 @@ upstream ships them:
   them back on next use (project-oxreact/oxreact#21,
   docs/upstream/issues/vram-oom.md).
   `OXREACT_CANVAS_GPU_BUDGET_MB` sets the budget (default 1024 on a discrete
-  GPU, 512 on an integrated one).
+  GPU, 512 on an integrated one). `OXREACT_GPU_MEMBLOCK_MB=4` makes wgpu
+  reserve memory in 4 MiB blocks: in a zoom-out on synthetic-663 the
+  process then held 0.86 GiB instead of 2.5 GiB, because small canvases no
+  longer pin 64 MiB blocks. It is opt-in until it is measured more.
 
 ```sh
 CARGO_BUILD_JOBS=6 nice -n 19 npm run build:forked         # -> dist/excal-forked
