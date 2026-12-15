@@ -21,6 +21,7 @@ Team: Apollo orchestrates and merges. Neon (Gemini 4 Neon High via agy) takes ro
 - [ ] J. End-to-end check by Apollo: Nautilus double-click, Claude rewrites file, window reloads.
 
 ## Later (UX)
+- [ ] Fork trial build: process stayed alive (epoll wait, idle) after the last window was closed (2026-12-15, scribe map, ~56 min uptime). Exited cleanly on TERM. Find why the last-window close did not quit.
 - [ ] Close on a moved/deleted file saves edits to scratch and closes silently. Tell the user where they went (notification or a "recovered drawings" entry on next launch).
 
 ## macOS (2026-12-13)
