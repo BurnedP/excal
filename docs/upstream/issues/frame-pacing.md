@@ -26,6 +26,10 @@ On a laptop with Intel Iris Xe (Mesa ANV) panning the same 663-element file at 1
 
 We could not split those 11 to 15 ms further because `puffin` scopes exist only in debug builds and we did not have enough free disk space to rebuild the runtime. A plain page that blits 60 small cached canvases (`130x90`) costs only 1.3 ms per frame on the render thread. The cost therefore tracks a property of Excalidraw's canvases (larger canvases up to window size, or more distinct sources). Timing around `drain_resources`, `Renderer::submit` (per canvas and per batch), and `gpu.render(frame)` in a release build would show where that time goes.
 
+**Re-measured with a separate canvas issue ruled out**
+
+A separate bug makes a full-bitmap `clearRect` under a non-identity transform register the previous bitmap in Vello's image atlas every frame (a PR for that follows). To rule it out here, we re-ran the same bursts on 2026-12-15 with an app-level workaround for it active (full-canvas clears in the identity transform). At scale 1 on the RTX 3070, panning the 663-element drawing at 100 % zoom still costs 13.0 ms p50 on the render thread (20.7 ms p95), and Ctrl+wheel zoom 12.3 ms p50, with frame spacing still at 33.3 ms. So that bug does not explain this cost.
+
 **Smaller observation**
 
 In the nested headless mutter compositor, a page whose only per-frame work draws to a canvas (no DOM change, no input) often stops receiving frames. A `requestAnimationFrame` loop that draws to a canvas stopped after about 25 callbacks in 5 of 5 runs at 800x600 and finished in only 2 of 11 runs as a standalone 1280x800 app. A `setInterval` loop drawing to a canvas presented 0 frames in 2 of 2 runs. The same pages without canvas drawing tick at 60 Hz. We did not see this in Excalidraw (where React also touches the DOM), and we did not test it on a live GNOME session.

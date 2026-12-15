@@ -14,3 +14,16 @@ Nothing here is filed. Agustin decides what gets posted and where.
 | `oxreact-computed-style-forced-layout.md` | project-oxreact/oxreact (new issue) | `getComputedStyle` custom-property reads force a full layout, 3.7 ms per Excalidraw redraw |
 | `oxreact-scaled-clear-atlas.md` | project-oxreact/oxreact (new issue) | At display scale 2, scaled `clearRect` and background fills push a window-sized image into Vello's atlas per canvas per frame; the atlas fills, element bitmaps draw nothing (shape outlines vanish) and frames cost 3x (worked around in `app/`) |
 | `vello-atlas-silent-drop.md` | linebender/vello (new issue) | A full image atlas evicts once per resolve, then skips images silently; one large image can starve every later image in the scene |
+
+## Filed (2026-12-15, from BurnedP)
+
+| Upstream | What |
+|---|---|
+| project-oxreact/oxreact#18 | Mouse wheel arrives as 1 line per notch (asks whether a PR is welcome) |
+| project-oxreact/oxreact#19 | getComputedStyle custom-property read forces a full layout |
+| project-oxreact/oxreact#20 | Window invisible under XWayland on NVIDIA |
+| project-oxreact/oxreact#21 | Canvas GPU textures never evict; wgpu OOM panics the process |
+| project-oxreact/oxreact#22 | PR: expose custom text clipboard paste entries as strings |
+| project-oxreact/oxreact#23 | Frame pacing: 30 Hz cap and frame starvation on canvas-heavy pages |
+
+Pending: scaled-clear PR (end-to-end verification in progress). Not filed: hairline (likely same root as scaled clear), Vello silent atlas drop, winit#2222 libdecor comment.
