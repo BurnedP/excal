@@ -20,3 +20,7 @@ Rule: every non-production build gets its own identifier (`oxreact.bench.config.
 ## 2026-12-14: `rm -rf $S/*` flagged on athens (subagent command)
 Pattern: a subagent ran or proposed `rm -rf $S/*`. With S empty or unset that is `rm -rf /*`. Nothing was lost (system intact), but only a guard stood between the command and the root filesystem.
 Rule: never `rm -rf` a variable-built path without `${VAR:?}` and a prefix check (`case "$S" in /tmp/claude-1000/*) ;; *) exit 1;; esac`). Delete the directory itself and recreate it, never `$VAR/*`. Put this line in every brief that involves temp directories.
+
+## 2026-12-15: agy write mode can only write inside its --cwd
+Pattern: an agy-write brief asked Neon to create and edit a worktree of a second repo outside its --cwd. agy-run's profile has no write_file allow rule, so headless agy denied the write and the run ended after 59 s with nothing done (the error even suggests --dangerously-skip-permissions; never take it).
+Rule: when a Neon task spans two checkouts, set --cwd to a common parent that contains both (e.g. ~/Projects) and create any extra worktree inside it.
