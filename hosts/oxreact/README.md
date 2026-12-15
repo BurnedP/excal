@@ -50,6 +50,51 @@ vite config) with its output redirected to `hosts/oxreact/web/`.
 Tests: `npm test` here (cargo test of the native crate), and in `app/`
 `npm test`, which includes `src/host/oxreact.test.ts`.
 
+### On our Oxreact fork
+
+`npm run build` uses the runtime source that `@oxreact/cli` 0.6.1 verifies
+and caches. `npm run build:forked` builds the same app on our fork of
+Oxreact instead: branch `excal` of BurnedP/oxreact at the commit pinned in
+`oxreact-fork.json`. The fork is upstream 0.6.1 plus fixes we need before
+upstream ships them:
+
+- a scaled full-canvas `clearRect`, and an opaque fill that covers the
+  whole canvas, reset the canvas scene instead of loading the previous
+  bitmap into Vello's image atlas (the outlines that vanish at display
+  scale 2, docs/zenbook-intel.md);
+- a GPU out-of-memory error no longer panics the process. Canvas textures
+  have a budget: the runtime moves idle canvases to host memory and puts
+  them back on next use (project-oxreact/oxreact#21,
+  docs/upstream/issues/vram-oom.md).
+  `OXREACT_CANVAS_GPU_BUDGET_MB` sets the budget (default 1024 on a discrete
+  GPU, 512 on an integrated one).
+
+```sh
+CARGO_BUILD_JOBS=6 nice -n 19 npm run build:forked         # -> dist/excal-forked
+CARGO_BUILD_JOBS=6 nice -n 19 npm run build:forked-bench   # -> dist/excal-bench-forked
+./dist/excal-forked -- /abs/path/drawing.excalidraw
+```
+
+`forked-runtime.mjs` does the work:
+
+1. Clones the fork into `target/oxreact-fork-src` and checks out the pinned
+   commit (detached, refusing a dirty tree). It fetches from a sibling
+   checkout `../oxreact-fork` when there is one, else from the URL in
+   `oxreact-fork.json`; `OXREACT_FORK_REPO` overrides both.
+2. Installs the TypeScript compiler the runtime's build script needs for
+   the DOM (`npm ci --workspace @oxreact/dom`, about 55 MB).
+3. Runs `oxreact build` with `OXREACT_SOURCE_DIR` set to the clone. The
+   default build is untouched: `oxreact build` always compiles the runtime in
+   `target/oxreact-runtime`, so the script parks the stock build in
+   `target/oxreact-runtime-stock` for the run and keeps the fork's build in
+   `target/oxreact-runtime-fork` between runs. Neither build starts over
+   when you switch. If a forked build is killed half way, run
+   `node forked-runtime.mjs restore` before the next `npm run build`.
+
+The first forked build compiles the runtime from scratch (about 3 GB more
+in `target/`). To move to a newer fork commit, change `commit` in
+`oxreact-fork.json` and build again.
+
 ## Launching
 
 - The `--` is required: `excal -- file.excalidraw`. Without it the first
