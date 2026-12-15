@@ -43,6 +43,100 @@ Fixtures: `bench/fixtures/synthetic-5000.excalidraw` (synthetic) and the
   allocation and 0.7 to 0.8 ms of retiring old versions per frame, out of
   5.0 to 6.5 ms. Two of the three canvases rasterized per frame are empty.
 
+## B0 result (fix shipped on `perf`)
+
+Fork `perf` `b11651f8`, on top of `863643c5`. The fix lives in a vendored `vello_encoding` 0.12.0
+(`vendor/vello_encoding`, `PATCHES.md`, `[patch.crates-io]`):
+
+- A scene with no images leaves the atlas as it is. The resolver reports
+  the current atlas instead of 0x0, so Vello keeps the texture and its
+  contents. The canvas renderer no longer marks every override dirty after
+  such a scene.
+- The atlas shrinks when the images used in the last two resolves would
+  fill at most a quarter of an atlas half its size. Older images are
+  evicted and the rest repacked. Upstream the atlas only grows (to 8192).
+- At the maximum size, the atlas is repacked once per resolve before an
+  image is dropped.
+
+There are unit tests in the vendored crate (35 pass, 4 new) and one in
+`oxreact-canvas` (an image-less scene keeps the atlas size and does not
+re-upload). Before and after, interleaved, 3 sessions each. "Before" is
+`863643c5`, the same code without the fix:
+
+| Run | Render thread p50 / p95, before | after | fps before | after |
+| --- | --- | --- | --- | --- |
+| real, scale 1, Fifo, pan 100 % / fit | 13.2 / 14.1, 15.8 / 17.0 | 2.1 / 2.4, 3.5 / 3.8 | 30.0, 27.7 | 30.1, 30.2 |
+| synthetic, scale 1, Fifo, pan 100 % / 50 % | 13.4 / 14.6, 14.5 / 16.3 | 2.8 / 3.2, 3.1 / 4.1 | 29.0, 28.6 | 30.1, 30.2 |
+| real, scale 1, mailbox, pan 100 % / fit | 12.6 / 13.4, 15.8 / 17.0 | 1.8 / 2.2, 2.9 / 3.7 | 36.5, 27.5 | 40.4, 48.3 |
+| synthetic, scale 1, mailbox, pan 100 % / 50 % | 12.8 / 22.2, 7.0 / 18.2 | 2.4 / 2.8, 2.5 / 3.5 | 27.6, 25.2 | 41.0, 44.7 |
+| real, scale 2, mailbox, pan 100 % / fit | 17.8 / 18.7, 18.9 / 22.7 | 4.8 / 8.0, 6.0 / 8.1 | 31.0, 27.6 | 47.9, 43.5 |
+| synthetic, scale 2, mailbox, pan 100 % | 13.2 / 28.2 | 6.0 / 7.2 | 27.1 | 41.0 |
+| real, scale 2, Fifo, pan 100 % | 17.8 / 19.0 | not measured: 9 of 9 sessions froze | 30.0 | - |
+
+Zoom gestures move the same way: 1.9 to 5.7 ms after against 11.4 to
+18.0 before. Under Fifo, 30 fps does not change; that cap is B1.
+
+**Dropped images** (images Vello leaves undrawn because the atlas is full,
+counted by the vendored crate), per presented frame over all bursts:
+
+| Run | Before | After |
+| --- | --- | --- |
+| synthetic, scale 1, Fifo | 13.3 | 11.0 |
+| synthetic, scale 1, mailbox | 16.0 | 11.1 |
+| synthetic, scale 2, mailbox | 13.0 | 10.0 |
+| real, scale 2, mailbox | 0.96 | 0.26 |
+| real, scale 1, both modes | 0 | 0 |
+
+The fix drops fewer images in every run. Per session, synthetic under Fifo
+drops 5,266 to 5,350 after against 5,622 to 5,821 before. Mailbox sessions
+draw about 50 % more frames after the fix, so their per-session totals are
+higher (7,233 to 7,492 against 6,251 to 6,703); per frame they are lower.
+The synthetic file needs 138 to 192 megapixels of images per frame at
+100 %, more than an 8192x8192 atlas holds, so some drops are unavoidable
+there.
+
+**Pixels.** Same views, separate launches, mailbox, before against after:
+the real file at scale 1 is identical apart from 1 pixel at fit. In every
+other pair that differs (0.1 to 2.7 % of pixels), the fix draws whole
+elements that the baseline is missing: dashed arrows, rectangles, a dashed
+divider. The differing pixels are ink in the fix and background in the
+baseline (8,535 of 8,535 on the real file at scale 2). Two bugs could
+explain the baseline's losses, and this run does not tell them apart.
+One is the atlas overflow. The other is Oxreact's path atlas, a scene with
+no images: it throws the atlas away after the canvases, and only an
+image-less canvas raster re-marked the overrides.
+
+**Freeze: the nested compositor, not our path.** Under Fifo in headless
+mutter, sessions freeze more often after the fix: 12 of 18 attempts
+against 1 of 10 before. No mailbox session (36) froze. Evidence:
+
+- When frozen, the render thread is idle: futex wait, CPU time flat. The
+  document thread still answers test-control. No OOM or GPU error on
+  stderr.
+- The `WAYLAND_DEBUG` trace of two frozen sessions ends with a normal
+  NVIDIA Fifo commit. It carries `wp_fifo_v1.set_barrier` and
+  `wait_barrier`, `wp_commit_timer_v1.set_timestamp` (always the last
+  presentation + 16.167 ms) and syncobj acquire and release points. Mutter
+  never answers it: no frame callback, no `presented`, no buffer release.
+  Hundreds of commits of the same shape before it were answered.
+- `vkcube --wsi wayland --present_mode 2` (FIFO), with no Oxreact
+  involved, froze in 6 of 6 runs in the same nested mutter (scale 1 and 2,
+  500x500 to 2560x1530 windows), after 0.4 to 16 s. In mailbox it ran the
+  full 30 s.
+- The rate grows with the commit rate. After the fix, commits often come
+  one vsync apart (13 to 28 times per session before the freeze, against
+  3 to 13 at baseline). vkcube commits every vsync and freezes within
+  seconds.
+
+So it is NVIDIA's Fifo (fifo-v1 plus commit-timing) in headless mutter
+51, and faster frames only hit it sooner. Whether a real GNOME session
+has it is unverified: the live desktop was off limits. A 60 Hz Vulkan
+app freezing within seconds on NVIDIA would be hard to miss there. A
+one-minute check on the real session settles it: `vkcube --wsi wayland`
+should keep spinning, and so should `dist/excal-forked` panning a large
+file. If either freezes, the fix is to default to mailbox where the
+surface offers it, or to add a present watchdog (B1 territory).
+
 ## Method
 
 ### Instrumentation (fork, branch `perf`)
