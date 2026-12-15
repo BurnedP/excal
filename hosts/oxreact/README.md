@@ -65,12 +65,14 @@ upstream ships them:
 - a GPU out-of-memory error no longer panics the process. Canvas textures
   have a budget: the runtime moves idle canvases to host memory and puts
   them back on next use (project-oxreact/oxreact#21,
-  docs/upstream/issues/vram-oom.md).
-  `OXREACT_CANVAS_GPU_BUDGET_MB` sets the budget (default 1024 on a discrete
-  GPU, 512 on an integrated one). `OXREACT_GPU_MEMBLOCK_MB=4` makes wgpu
-  reserve memory in 4 MiB blocks: in a zoom-out on synthetic-663 the
-  process then held 0.86 GiB instead of 2.5 GiB, because small canvases no
-  longer pin 64 MiB blocks. It is opt-in until it is measured more.
+  docs/upstream/issues/vram-oom.md). `OXREACT_CANVAS_GPU_BUDGET_MB` sets the
+  budget (default 1024 on a discrete GPU, 512 on an integrated one);
+- a resized canvas holds no GPU texture until something draws into it;
+- wgpu sub-allocates from 4 MiB blocks (`OXREACT_GPU_MEMBLOCK_MB`, `auto`
+  for wgpu's 8 to 64 MiB), because a few small live canvases pinned many
+  64 MiB blocks;
+- `OXREACT_PRESENT_MODE=mailbox` presents without the Fifo barrier (see
+  the freeze in "Known limits").
 
 ```sh
 CARGO_BUILD_JOBS=6 nice -n 19 npm run build:forked         # -> dist/excal-forked
@@ -254,6 +256,22 @@ types.
 
 ## Known limits
 
+- A window can freeze in the headless mutter bench on NVIDIA, on the stock
+  0.6.1 runtime and on the fork alike. It stops getting frame callbacks,
+  so it draws nothing new, and input does not wake it. `WAYLAND_DEBUG=client`
+  shows the last commit, made by the driver's Fifo presentation with
+  explicit sync and wp_fifo_v1 barriers, getting no frame callback,
+  presentation feedback or buffer release from the compositor. The rate
+  varies by batch: 1 of 12 stock runs, 3 of 12 fork runs in the same
+  alternating batch; 0 of 20 in one later fork batch (Fifo and Mailbox) and
+  3 of 5 in the next. `__NV_DISABLE_EXPLICIT_SYNC=1` did not stop it (1 of
+  12). It has not been seen in a real GNOME session, where nobody has
+  measured it either. `OXREACT_PRESENT_MODE=mailbox` presents without the
+  barrier; whether it prevents the freeze is not proven.
+- At display scale 2 the fork still runs the GPU out of memory zooming
+  synthetic-663 out, even with less than 400 MiB of canvases counted. It
+  recovers, but canvases whose draw failed stay blank until Excalidraw
+  redraws them (the next zoom change). The stock runtime exits instead.
 - Focus on GNOME Wayland is not verified. Oxreact's `focus()` is winit's
   `focus_window`, which sends no activation token on Wayland, and GNOME may
   answer with an "excal is ready" notice instead of raising the window. In
