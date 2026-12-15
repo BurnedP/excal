@@ -24,3 +24,7 @@ Rule: never `rm -rf` a variable-built path without `${VAR:?}` and a prefix check
 ## 2026-12-15: agy write mode can only write inside its --cwd
 Pattern: an agy-write brief asked Neon to create and edit a worktree of a second repo outside its --cwd. agy-run's profile has no write_file allow rule, so headless agy denied the write and the run ended after 59 s with nothing done (the error even suggests --dangerously-skip-permissions; never take it).
 Rule: when a Neon task spans two checkouts, set --cwd to a common parent that contains both (e.g. ~/Projects) and create any extra worktree inside it.
+
+## 2026-12-15: GPU tests on athens while Agustin works crashed his excal
+Pattern: a GPU pan/zoom benchmark ran on athens until 09:14; at 09:15 his real excal (scribe map, zoomed out) died with wgpu Out of Memory. The 8 GiB GPU is shared and New Dawn holds ~2.7 GiB permanently. Our run was a likely contributor. He said: "don't close stuff I'm using".
+Rule: no GPU-using test (headless mutter, bench, OXREACT_GPU_TESTS, launching excal builds) on athens while he is at the machine or has excal open. Do GPU work on zenbook or when he says he is away. Heavy CPU builds run with `nice -n 19` and half the cores.
