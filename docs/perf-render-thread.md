@@ -209,6 +209,31 @@ redraw there. It saves up to 0.8 ms per redraw with throttling off, and
 2.6 ms in any frame where React has just written styles before the read.
 It is cheap insurance, not a frame-rate change.
 
+## Real session (Fifo is safe)
+
+On 2026-12-15 at 21:40, on athens in Agustin's own GNOME Shell 51.1 Wayland session (wayland-0), with
+him away. The screen was not locked (`GetActive` false) and the displays
+were on (`PowerSaveMode` 0, checked before every session). Two 1920x1080
+monitors at 60 Hz, scale 1. His excal was closed. Every test process was
+ours, ended by `timeout` or by the harness. Nothing was left running.
+
+- `vkcube --wsi wayland --present_mode 2` (FIFO, `wp_fifo_v1` in the
+  protocol trace): 60 s, 3,556 presents, 59.7 fps, longest gap 75 ms. A
+  control run after the excal sessions gave the same: 59.7 fps, longest
+  gap 69 ms. In the headless mutter the same command froze within 0.4
+  to 16 s, every time.
+- The B1 bench build (`dev.excal.app.bench`, fork `bb48eebe` with C1),
+  under Fifo, on the real file with the usual bursts: 6 of 6 sessions
+  completed with no freeze. fps per session: pan 100 % 59.0 to 60.5,
+  zoom 100 % 58.8 to 60.3, pan fit 51.1 to 59.2, zoom fit 55.3 to 58.0.
+  Wheel-to-submit p50: 8.4 to 14.9 ms (pan 100 %), 22.7 to 27.3 ms (pan
+  fit).
+
+Verdict: Fifo is safe in a real GNOME 51 session with B1. The freeze
+belongs to the headless nested mutter used by the bench. The default
+present mode stays Fifo. Headless bench runs that need 60 Hz should use
+`OXREACT_PRESENT_MODE=mailbox`.
+
 ## Method
 
 ### Instrumentation (fork, branch `perf`)
