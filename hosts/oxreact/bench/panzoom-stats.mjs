@@ -87,6 +87,13 @@ export function timelineStats(timeline, wheelRange, tailMs = 300) {
   const used = frames.slice(0, end);
   const gaps = intervals(used.map((f) => ms(f.submitNs)));
   const stage = (pick) => spread(used.map(pick));
+  // Input latency: from the runtime receiving a wheel event to the submit
+  // of the first rendered frame the document committed after handling it.
+  const shown = ticks.filter((f) => f.rendered && f.submitNs && f.commitSequence);
+  const latency = wheels.flatMap((w) => {
+    const frame = shown.find((f) => f.commitSequence > w.afterTick && f.submitNs > w.receivedNs);
+    return frame ? [ms(frame.submitNs - w.receivedNs)] : [];
+  });
   return {
     wheels: wheels.length,
     frames: used.length,
@@ -101,6 +108,7 @@ export function timelineStats(timeline, wheelRange, tailMs = 300) {
     paint: stage((f) => ms(f.commitNs - f.paintStartNs)),
     render: stage((f) => ms(f.encodeEndNs - f.latchNs)),
     submit: stage((f) => ms(f.submitNs - f.encodeEndNs)),
+    wheelToSubmit: spread(latency),
   };
 }
 
