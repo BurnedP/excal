@@ -299,6 +299,41 @@ My pick, if one more avenue is worth it: the eviction rule first (cheap,
 That is the only option that attacks the largest single cost on our
 side. A profile of the zoom-in gap should come before any JS-side work.
 
+## Installed (2026-12-15, athens)
+
+`~/.local/bin/excal` is now the production build (`dev.excal.app`) of
+branch `forked-runtime` `ce06dd2`. The pin is fork `perf` `bb48eebe`:
+B0 atlas, B1 pacing, and the render timing, off unless its variable is
+set. The app has C1. Built with `npm run build:forked`, installed with
+`desktop/install.sh --binary hosts/oxreact/dist/excal-forked`.
+
+- sha256 `4c3d3986234dad060e869178b8792579bf89e7cc8a6bf4594a3f87110c237744`
+- Checks on the same source: `drive.mjs` 14 of 14 on the bench build,
+  app vitest 164 of 164. The installed binary presents its first frame on
+  a fixture copy in the headless mutter. Edit, save and close cannot be
+  driven without test-control, so they were checked on the bench build:
+  saved, then the process exited 150 to 200 ms after its last window
+  closed (exit code 0). The stock 0.6.1 bench build does the same.
+- The `perf` branch exists only in `~/Projects/oxreact-fork`. The build
+  clones from that sibling checkout, so nothing was pushed.
+
+Rollback (both binaries stay in place; the script copies them):
+
+```sh
+# the earlier fork trial (6831c3a)
+~/Projects/excal/desktop/install.sh --binary ~/.local/share/excal/rollback/excal-fork-trial-6831c3a
+# stock Oxreact 0.6.1
+~/Projects/excal/desktop/install.sh --binary ~/.local/share/excal/rollback/excal-stock-0.6.1
+```
+
+The process that stayed alive after its last window closed (tasks/todo.md)
+did not reproduce. The host exits only when no window is open *and* no
+window is still retiring (`window.rs`, the `retiring` set). A render or
+document thread that never finishes after a close would leave the main
+thread idle in epoll wait, which matches the report. The headless close
+path cannot show this. To catch it next time, run
+`cat /proc/$(pgrep -x excal)/task/*/comm` while it lingers.
+
 ## Method
 
 ### Instrumentation (fork, branch `perf`)
