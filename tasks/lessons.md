@@ -28,3 +28,7 @@ Rule: when a Neon task spans two checkouts, set --cwd to a common parent that co
 ## 2026-12-15: GPU tests on athens while Agustin works crashed his excal
 Pattern: a GPU pan/zoom benchmark ran on athens until 09:14; at 09:15 his real excal (scribe map, zoomed out) died with wgpu Out of Memory. The 8 GiB GPU is shared and New Dawn holds ~2.7 GiB permanently. Our run was a likely contributor. He said: "don't close stuff I'm using".
 Rule: no GPU-using test (headless mutter, bench, OXREACT_GPU_TESTS, launching excal builds) on athens while he is at the machine or has excal open. Do GPU work on zenbook or when he says he is away. Heavy CPU builds run with `nice -n 19` and half the cores.
+
+## 2026-12-15: agent builds filled the disk (25 GB -> 0.8 GB in ~30 min)
+Pattern: the Opus agent built the whole Oxreact workspace (debug + tests) inside ~/Projects/oxreact-fork: target/ reached 24 GB. Day before: ~7.5 GB of Tauri, core and Oxreact runtime builds left behind. The disk also holds ~90 GB of permanent big items (Documents, ComfyUI, Videos, caches), so one big build fills it.
+Rule: agent Rust builds use one shared CARGO_TARGET_DIR, build only the crates they change (never full workspace + tests unless asked), `cargo clean` when done, and stop below 15 GB free. Briefs state this explicitly.

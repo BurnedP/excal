@@ -1,0 +1,448 @@
+# Render thread split (A0)
+
+Date: 2026-12-15. Machine: athens, NVIDIA RTX 3070 (8 GiB), Vulkan,
+headless nested mutter (`bench/headless-mutter.sh`). Runtime: Oxreact fork,
+branch `perf` (instrumentation on top of `excal` 6831c3a), release (`dist`)
+profile, bench build `dist/excal-bench-forked` (app ID `dev.excal.app.bench`).
+Fixtures: `bench/fixtures/synthetic-5000.excalidraw` (synthetic) and the
+663-element private file in `bench/fixtures/private` (real; not in git).
+
+## Summary
+
+- **Vello's image atlas churn is the render thread.** At scale 1, 12.0 to
+  14.0 ms of the 12.9 to 15.9 ms render thread (p50) is Vello's
+  `render_to_texture` on the CPU. Almost none of it is drawing. Each frame,
+  Excalidraw's empty interactive canvas (a scene with no image) makes
+  Vello 0.12 throw away its 8192x8192 image atlas, and the static canvas
+  (one `drawImage` per element) makes it allocate a new one and copy every
+  element bitmap back in. The first empty raster of a frame costs 4.5 to
+  4.7 ms, the second 0.28 ms; the static canvas costs 7.3 to 7.8 ms. The
+  cost is flat from 0.4 to 190 megapixels of images and from 39 to 435
+  `drawImage` calls, which is why earlier benches found it "flat from 61 to
+  660 blits".
+- **Keeping the atlas alive cuts the render thread by 62 to 81 %.** An
+  experiment knob (`OXREACT_VELLO_KEEP_ATLAS=1`, one transparent 1x1 image
+  in every scene that has none) takes the render thread from 12.9-15.9 ms
+  to 2.4-4.5 ms at scale 1, and from 13.3-18.7 ms to 5.0-6.5 ms at
+  scale 2. Vello CPU goes from 12.0-14.0 ms to 1.0-2.4 ms. With mailbox
+  presentation, the real file pans at 57 fps at scale 1 (from 36) and
+  42 to 45 fps at scale 2 (from 26 to 31).
+- **Then pacing is the 30 Hz cap.** With a 2.4 ms render thread, Fifo
+  frames still land every 33.3 ms. The clock latches at the commit
+  deadline (vsync + 13.4 ms p50) although the document committed at
+  vsync + 5.1 ms. Submit lands at vsync + 17.0 ms, past the 16.7 ms
+  present target in 76 % of frames, so every frame slips one vsync. The deadline lead is the smoothed encode time; it leaves no
+  room for present and the compositor. A fixed lead (6, 8, 15 ms) does not
+  fix it: the page stops getting frames. B1 needs the real change.
+- **The GPU is not the bottleneck.** Sync-mode GPU time per static-canvas
+  raster is 6.2 to 6.5 ms at baseline (atlas allocation, clear and copies
+  included) and 0.35 to 0.75 ms with the atlas kept. The window scene is
+  0.55 ms (scale 1) and 1.8 ms (scale 2), the present blit 0.1 ms.
+- **At scale 2, allocation is next.** With the atlas kept, each canvas
+  raster still allocates a new full-window texture: 1.3 to 1.4 ms of
+  allocation and 0.7 to 0.8 ms of retiring old versions per frame, out of
+  5.0 to 6.5 ms. Two of the three canvases rasterized per frame are empty.
+
+## B0 result (fix shipped on `perf`)
+
+Fork `perf` `b11651f8`, on top of `863643c5`. The fix lives in a vendored `vello_encoding` 0.12.0
+(`vendor/vello_encoding`, `PATCHES.md`, `[patch.crates-io]`):
+
+- A scene with no images leaves the atlas as it is. The resolver reports
+  the current atlas instead of 0x0, so Vello keeps the texture and its
+  contents. The canvas renderer no longer marks every override dirty after
+  such a scene.
+- The atlas shrinks when the images used in the last two resolves would
+  fill at most a quarter of an atlas half its size. Older images are
+  evicted and the rest repacked. Upstream the atlas only grows (to 8192).
+- At the maximum size, the atlas is repacked once per resolve before an
+  image is dropped.
+
+There are unit tests in the vendored crate (35 pass, 4 new) and one in
+`oxreact-canvas` (an image-less scene keeps the atlas size and does not
+re-upload). Before and after, interleaved, 3 sessions each. "Before" is
+`863643c5`, the same code without the fix:
+
+| Run | Render thread p50 / p95, before | after | fps before | after |
+| --- | --- | --- | --- | --- |
+| real, scale 1, Fifo, pan 100 % / fit | 13.2 / 14.1, 15.8 / 17.0 | 2.1 / 2.4, 3.5 / 3.8 | 30.0, 27.7 | 30.1, 30.2 |
+| synthetic, scale 1, Fifo, pan 100 % / 50 % | 13.4 / 14.6, 14.5 / 16.3 | 2.8 / 3.2, 3.1 / 4.1 | 29.0, 28.6 | 30.1, 30.2 |
+| real, scale 1, mailbox, pan 100 % / fit | 12.6 / 13.4, 15.8 / 17.0 | 1.8 / 2.2, 2.9 / 3.7 | 36.5, 27.5 | 40.4, 48.3 |
+| synthetic, scale 1, mailbox, pan 100 % / 50 % | 12.8 / 22.2, 7.0 / 18.2 | 2.4 / 2.8, 2.5 / 3.5 | 27.6, 25.2 | 41.0, 44.7 |
+| real, scale 2, mailbox, pan 100 % / fit | 17.8 / 18.7, 18.9 / 22.7 | 4.8 / 8.0, 6.0 / 8.1 | 31.0, 27.6 | 47.9, 43.5 |
+| synthetic, scale 2, mailbox, pan 100 % | 13.2 / 28.2 | 6.0 / 7.2 | 27.1 | 41.0 |
+| real, scale 2, Fifo, pan 100 % | 17.8 / 19.0 | not measured: 9 of 9 sessions froze | 30.0 | - |
+
+Zoom gestures move the same way: 1.9 to 5.7 ms after against 11.4 to
+18.0 before. Under Fifo, 30 fps does not change; that cap is B1.
+
+**Dropped images** (images Vello leaves undrawn because the atlas is full,
+counted by the vendored crate), per presented frame over all bursts:
+
+| Run | Before | After |
+| --- | --- | --- |
+| synthetic, scale 1, Fifo | 13.3 | 11.0 |
+| synthetic, scale 1, mailbox | 16.0 | 11.1 |
+| synthetic, scale 2, mailbox | 13.0 | 10.0 |
+| real, scale 2, mailbox | 0.96 | 0.26 |
+| real, scale 1, both modes | 0 | 0 |
+
+The fix drops fewer images in every run. Per session, synthetic under Fifo
+drops 5,266 to 5,350 after against 5,622 to 5,821 before. Mailbox sessions
+draw about 50 % more frames after the fix, so their per-session totals are
+higher (7,233 to 7,492 against 6,251 to 6,703); per frame they are lower.
+The synthetic file needs 138 to 192 megapixels of images per frame at
+100 %, more than an 8192x8192 atlas holds, so some drops are unavoidable
+there.
+
+**Pixels.** Same views, separate launches, mailbox, before against after:
+the real file at scale 1 is identical apart from 1 pixel at fit. In every
+other pair that differs (0.1 to 2.7 % of pixels), the fix draws whole
+elements that the baseline is missing: dashed arrows, rectangles, a dashed
+divider. The differing pixels are ink in the fix and background in the
+baseline (8,535 of 8,535 on the real file at scale 2). Two bugs could
+explain the baseline's losses, and this run does not tell them apart.
+One is the atlas overflow. The other is Oxreact's path atlas, a scene with
+no images: it throws the atlas away after the canvases, and only an
+image-less canvas raster re-marked the overrides.
+
+**Freeze: the nested compositor, not our path.** Under Fifo in headless
+mutter, sessions freeze more often after the fix: 12 of 18 attempts
+against 1 of 10 before. No mailbox session (36) froze. Evidence:
+
+- When frozen, the render thread is idle: futex wait, CPU time flat. The
+  document thread still answers test-control. No OOM or GPU error on
+  stderr.
+- The `WAYLAND_DEBUG` trace of two frozen sessions ends with a normal
+  NVIDIA Fifo commit. It carries `wp_fifo_v1.set_barrier` and
+  `wait_barrier`, `wp_commit_timer_v1.set_timestamp` (always the last
+  presentation + 16.167 ms) and syncobj acquire and release points. Mutter
+  never answers it: no frame callback, no `presented`, no buffer release.
+  Hundreds of commits of the same shape before it were answered.
+- `vkcube --wsi wayland --present_mode 2` (FIFO), with no Oxreact
+  involved, froze in 6 of 6 runs in the same nested mutter (scale 1 and 2,
+  500x500 to 2560x1530 windows), after 0.4 to 16 s. In mailbox it ran the
+  full 30 s.
+- The rate grows with the commit rate. After the fix, commits often come
+  one vsync apart (13 to 28 times per session before the freeze, against
+  3 to 13 at baseline). vkcube commits every vsync and freezes within
+  seconds.
+
+So it is NVIDIA's Fifo (fifo-v1 plus commit-timing) in headless mutter
+51, and faster frames only hit it sooner. Whether a real GNOME session
+has it is unverified: the live desktop was off limits. A 60 Hz Vulkan
+app freezing within seconds on NVIDIA would be hard to miss there. A
+one-minute check on the real session settles it: `vkcube --wsi wayland`
+should keep spinning, and so should `dist/excal-forked` panning a large
+file. If either freezes, the fix is to default to mailbox where the
+surface offers it, or to add a present watchdog (B1 territory).
+
+## Method
+
+### Instrumentation (fork, branch `perf`)
+
+`OXREACT_RENDER_TIMING=1` with `OXREACT_FRAME_TIMELINE` adds a `split` to
+each timeline frame. Off, each timing call returns after reading one cached
+flag. Code: `crates/oxreact-canvas/src/timing.rs` (thread-local recorder,
+spans), call sites in `oxreact-canvas` (decode, Vello, texture allocation,
+counts), `oxreact-gpu` (drain, uploads, residency, retire, prepare, path
+atlas, wait for the previous frame, acquire) and `oxreact-host` (latch,
+encode, present, timeline output). Stages, all CPU clocks on the render
+thread:
+
+| Stage | What it holds |
+| --- | --- |
+| latch | `pipeline.adopt`: resource drain, frame adoption, retirement |
+| drain | applying queued resource messages |
+| canvas | replaying canvas command streams, everything included |
+| decode | decoding command streams |
+| vello | Vello `render_to_texture` on the CPU: resolve, buffer upload, recording, submit |
+| alloc | `create_texture` for each new canvas bitmap |
+| upload | image, glyph and gradient uploads |
+| residency | canvas GPU budget: eviction and restore |
+| retire | freeing resources no frame can show any more |
+| encode | the window scene: `render_cached` on the window renderer |
+| prepare | instances, paths and canvas residency of the display list (part of encode) |
+| paths | Vello raster of the frame's vector paths into the path atlas (part of prepare) |
+| windowWait | waiting for the previous window frame's GPU work |
+| present | acquire, blit, present |
+
+Counts per tick: canvases replayed, empty canvases, Vello rasters (and
+empty ones), raster pixels, `drawImage` calls, image pixels sampled, hairline
+strokes, stream bytes, upload bytes, allocated bytes. One record per
+replayed canvas: id, size, stream bytes, images, rasters, total, Vello CPU,
+GPU.
+
+**GPU time.** `OXREACT_RENDER_TIMING=sync` waits for the GPU (empty queue)
+before and after each canvas raster, path atlas raster, window submit and
+present blit, and records the after-wait as GPU time. This is CPU-side
+submit-and-poll timing, not timestamp queries: Vello records and submits its
+own command buffer inside `render_to_texture`, so a timestamp written before
+it would also count the time the GPU waits for the CPU to encode the scene.
+Two caveats. Sync mode serializes CPU and GPU, so only its GPU columns mean
+anything. And with the GPU idle between small submits the driver clocks
+down: light work reads high (an empty raster read 2.15 ms of GPU with the
+atlas kept, against 0.2 ms at baseline).
+
+### Bench (`~/Projects/excal-fork-runtime`, branch `forked-runtime`)
+
+`bench/panzoom.mjs` as in [perf-pan-zoom.md](perf-pan-zoom.md): per zoom, set
+the view, one warm-up burst, one measured burst of 120 wheel events at
+60 Hz (pan, then Ctrl+wheel zoom). New: with `OXREACT_RENDER_TIMING` in the
+environment it adds `split` per burst (`renderSplitStats` in
+`panzoom-stats.mjs`), `bench/render-split-report.mjs` prints the tables, and
+`bench/panzoom-merge.mjs` merges single-session runs.
+
+Every number is the median over sessions (3 per configuration, 2 for the
+synthetic file in mailbox mode, 1 for sync runs) of the per-burst p50 or
+p95 over presented frames. "fps" is presented frames per second over the
+burst. Scale 1 is a 1280x800 virtual monitor (canvases 1280x765), scale 2 is
+2560x1600 (canvases 2560x1530). Zooms: 100 % and 50 % for the synthetic
+file (its 30 % zoom-out timed out on the stock runtime too), 100 % and fit
+(10 %) for the real file.
+
+Runs were one session per launch, retried when a burst drew nothing. That
+is the known headless-mutter freeze (the window stops getting frame
+callbacks; "Known limits" in `hosts/oxreact/README.md` on branch
+`forked-runtime`). Its rate jumped with the experiment at scale 2: on the real
+file, 7 of 8 sessions froze with Fifo and the atlas kept, 0 of 4 at
+baseline. Scale-2
+comparisons therefore use `OXREACT_PRESENT_MODE=mailbox` for both sides.
+
+Three whisper jobs from another session held all 12 cores until 16:25. The
+build waited; no measurement ran during them.
+
+## Results
+
+### Per-stage split, baseline (Fifo, CPU clocks, ms p50 / p95)
+
+| File | Scale | Gesture | Zoom | fps | Render thread | Canvas replay | of which Vello CPU | Texture alloc | Retire | Window encode | Present |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| synthetic-5000 | 1 | pan | 100 % | 28.5 | 13.3 / 21.8 | 12.5 / 21.1 | 12.1 / 20.5 | 0 / 0.1 | 0 / 0 | 0.7 / 5.2 | 0.3 / 0.3 |
+| synthetic-5000 | 1 | zoom | 100 % | 29.8 | 15.2 / 15.7 | 14.4 / 14.8 | 13.8 / 14.2 | 0.1 / 0.1 | 0 / 0 | 0.8 / 0.9 | 0.3 / 0.4 |
+| synthetic-5000 | 1 | pan | 50 % | 29.5 | 14.2 / 14.7 | 13.4 / 13.9 | 12.6 / 13.1 | 0 / 0 | 0 / 0 | 0.8 / 0.8 | 0.3 / 0.3 |
+| synthetic-5000 | 1 | zoom | 50 % | 24.5 | 14.2 / 16.9 | 13.4 / 16.0 | 12.6 / 14.4 | 0 / 0 | 0 / 0.1 | 0.8 / 5.2 | 0.3 / 0.4 |
+| real 663 | 1 | pan | 100 % | 30.1 | 12.9 / 13.6 | 12.2 / 12.8 | 12.0 / 12.5 | 0 / 0.1 | 0 / 0 | 0.7 / 0.8 | 0.3 / 0.3 |
+| real 663 | 1 | zoom | 100 % | 28.9 | 13.3 / 14.0 | 12.6 / 13.2 | 12.3 / 12.9 | 0 / 0.1 | 0 / 0 | 0.7 / 0.8 | 0.3 / 0.3 |
+| real 663 | 1 | pan | 10 % | 27.2 | 15.9 / 17.7 | 15.1 / 17.2 | 14.0 / 15.7 | 0 / 0.1 | 0 / 0.1 | 0.8 / 0.9 | 0.3 / 0.4 |
+| real 663 | 1 | zoom | 10 % | 29.7 | 15.0 / 16.4 | 14.2 / 15.5 | 13.4 / 14.5 | 0 / 0.1 | 0 / 0 | 0.8 / 0.9 | 0.3 / 0.4 |
+| synthetic-5000 | 2 | pan | 100 % | 24.8 | 12.8 / 19.2 | 9.8 / 16.0 | 8.2 / 13.6 | 1.3 / 2.2 | 1.7 / 2.6 | 1.8 / 6.9 | 0.3 / 0.4 |
+| synthetic-5000 | 2 | zoom | 100 % | 24.7 | 13.6 / 19.8 | 10.4 / 16.5 | 8.8 / 13.3 | 1.3 / 2.0 | 1.7 / 2.6 | 1.8 / 6.4 | 0.3 / 0.3 |
+| synthetic-5000 | 2 | pan | 50 % | 9.5 | 7.7 / 127.2 | 0 / 125.4 | 0 / 20.7 | 0 / 1.9 | 1.6 / 2.9 | 4.5 / 9.2 | 0.3 / 0.6 |
+| synthetic-5000 | 2 | zoom | 50 % | under 1 | 798 (1 frame) | 794 | 139 | 5.1 | 2.7 | 1.8 | 0.3 |
+| real 663 | 2 | pan | 100 % | 30.0 | 17.7 / 18.2 | 14.2 / 14.6 | 12.2 / 12.7 | 1.8 / 1.9 | 1.7 / 1.8 | 1.8 / 1.9 | 0.3 / 0.3 |
+| real 663 | 2 | zoom | 100 % | 30.0 | 18.0 / 18.9 | 14.4 / 15.2 | 12.4 / 13.0 | 1.8 / 2.1 | 1.7 / 1.8 | 1.8 / 1.9 | 0.3 / 0.3 |
+| real 663 | 2 | pan | 10 % | 25.8 | 16.8 / 22.0 | 13.6 / 18.2 | 11.5 / 14.5 | 1.5 / 2.2 | 1.5 / 3.0 | 1.6 / 6.5 | 0.3 / 0.4 |
+| real 663 | 2 | zoom | 10 % | 27.1 | 18.5 / 27.2 | 14.7 / 24.7 | 11.8 / 21.7 | 1.7 / 2.5 | 1.6 / 2.9 | 1.6 / 2.0 | 0.3 / 0.4 |
+
+Stages not in the table stayed at or near 0 ms p50 in every row: decode
+(0.06 to 0.09), uploads (0: no images or glyphs arrive while panning),
+residency (0), wait for the previous frame (0 to 0.1), acquire (0 to 0.1).
+Window encode is 0.5 to 0.6 ms of prepare (0.35 to 0.4 of it the path
+atlas) plus tile encoding.
+
+The synthetic file at 50 % and scale 2 is a different problem: zooming
+makes Excalidraw rebuild hundreds of element canvases of up to 16.8
+megapixels each, and single frames take 0.1 to 0.8 s of canvas replay and
+residency work. That is B7 territory (memory), not the steady-state split.
+
+### Where Vello's CPU time goes (baseline, per frame)
+
+Per rendered frame with three canvas replays, in replay order, Vello CPU
+p50 (p95), from the raw per-canvas records of all 14 baseline sessions
+without sync:
+
+| Raster | Scale 1 | Scale 2 |
+| --- | --- | --- |
+| 1st: interactive canvas, empty scene | 4.49 to 4.66 (5.0 to 5.8) | 4.23 to 4.62 (4.9 to 7.9) |
+| 2nd: interactive canvas again, empty scene | 0.27 to 0.29 (0.33 to 0.41) | 0.25 to 0.28 (0.32 to 0.41) |
+| 3rd: static canvas, background + one `drawImage` per element | 7.36 to 7.78 (8.2 to 9.4) | 6.37 to 7.38 (7.6 to 9.0) |
+| path atlas (window prepare) | 0.36 to 0.38 | 0.31 to 0.37 |
+
+The same empty scene costs 4.6 ms the first time in a frame and 0.28 ms the
+second time. The static raster costs the same at scale 1 and 2 (4x the
+pixels) and the same with 0.4 or 190 megapixels of images. The cause, read
+in `vello_encoding` 0.12 `resolve.rs` and `vello` 0.12 `render.rs`:
+
+1. A scene without image patches (a cleared canvas, solid strokes, the
+   path atlas) takes `resolve_solid_paths_only` and returns
+   `Images::default()`, an atlas of 0x0.
+2. `render_encoding_full` sees a size that differs from the persistent
+   atlas, records `free_image` on it and makes a 1x1 one.
+3. The next scene with images resolves to the image cache's size, which
+   never shrinks once it has grown (up to 8192x8192, 256 MiB; the
+   synthetic file's 138 to 192 megapixels of images need the maximum). Vello creates that texture again, and Oxreact's
+   workaround for step 2 (`mark_override_image_dirty` after a patchless
+   scene, `oxreact-canvas/src/lib.rs`) makes it copy every element canvas
+   back in.
+
+So each frame frees and allocates the whole atlas (up to 256 MiB of GPU
+memory) and copies every visible element bitmap. Excalidraw redraws the empty interactive canvas
+twice per frame while panning, so this never stops.
+
+Image pixels sampled per frame were 10 to 39 megapixels for the real file
+at 100 % and 138 to 192 megapixels for the synthetic one. The latter does
+not fit in an 8192x8192 atlas at all, so some elements are dropped
+silently (see `docs/upstream/vello-atlas-silent-drop.md`); keeping the
+atlas does not change that.
+
+### GPU time (sync mode, ms p50 / p95 per raster or per frame)
+
+| | Baseline, scale 1 | Baseline, scale 2 | Atlas kept, scale 1 | Atlas kept, scale 2 |
+| --- | --- | --- | --- | --- |
+| Static canvas raster | 6.20 to 6.24 / 7.5 to 7.9 | 6.50 to 6.55 / 8.0 to 24.2 | 0.35 / 4.6 | 0.75 / 5.1 |
+| Empty canvas raster | 0.20 to 0.21 / 0.3 to 0.4 | 0.37 to 0.38 / 0.5 to 0.6 | 2.15 / 2.6 (clock-down) | 0.66 / 3.2 |
+| Window scene | 0.55 / 0.6 to 0.8 | 1.82 to 1.84 / 1.9 to 6.0 | 3.04 / 4.5 (clock-down) | 2.92 / 6.4 |
+| Path atlas | 0.04 to 0.06 / 0.06 to 0.3 | 0.04 / 0.05 to 0.3 | 0.98 / 1.5 (clock-down) | 0.53 / 0.9 |
+| Present blit | 0.07 / 0.13 to 0.15 | 0.10 / 0.16 to 0.3 | 0.19 / 0.7 | 0.12 / 0.6 |
+
+The baseline static raster is 6.2 ms of GPU for 1 to 4 megapixels of
+output, almost all of it the new atlas (allocation, wgpu's zero-fill of
+unwritten texels, the copies). With the atlas kept it falls to 0.35 to
+0.75 ms. The atlas-kept columns for small work read high because the GPU
+clocks down between sync waits; CPU mode shows the GPU keeping up
+(wait for the previous frame 0 to 0.1 ms in every run).
+
+### Experiment: keep Vello's atlas (`OXREACT_VELLO_KEEP_ATLAS=1`)
+
+Scale 1 is Fifo; scale 2 is mailbox for both rows (see Method).
+
+| File | Scale | Gesture | Zoom | Render thread, baseline | Render thread, atlas kept | Vello CPU, baseline / kept | fps, baseline / kept |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| real 663 | 1 | pan | 100 % | 12.9 / 13.6 | 2.4 / 2.7 | 12.0 / 1.5 | 30.1 / 30.1 |
+| real 663 | 1 | zoom | 100 % | 13.3 / 14.0 | 2.4 / 2.7 | 12.3 / 1.4 | 28.9 / 30.1 |
+| real 663 | 1 | pan | 10 % | 15.9 / 17.7 | 3.8 / 4.3 | 14.0 / 1.8 | 27.2 / 30.2 |
+| real 663 | 1 | zoom | 10 % | 15.0 / 16.4 | 3.2 / 3.7 | 13.4 / 1.7 | 29.7 / 30.1 |
+| synthetic-5000 | 1 | pan | 100 % | 13.3 / 21.8 | 2.8 / 3.8 | 12.1 / 1.6 | 28.5 / 29.8 |
+| synthetic-5000 | 1 | zoom | 100 % | 15.2 / 15.7 | 3.0 / 3.6 | 13.8 / 1.7 | 29.8 / 29.5 |
+| synthetic-5000 | 1 | pan | 50 % | 14.2 / 14.7 | 3.5 / 4.2 | 12.6 / 2.0 | 29.5 / 30.1 |
+| synthetic-5000 | 1 | zoom | 50 % | 14.2 / 16.9 | 4.5 / 5.7 | 12.6 / 2.4 | 24.5 / 30.1 |
+| real 663 | 2 | pan | 100 % | 17.7 / 18.2 | 5.0 / 6.4 | 12.2 / 1.0 | 31.4 / 44.5 |
+| real 663 | 2 | zoom | 100 % | 13.3 / 20.8 | 5.1 / 6.5 | 8.8 / 1.1 | 25.8 / 41.9 |
+| real 663 | 2 | pan | 10 % | 13.7 / 22.1 | 6.5 / 8.4 | 9.3 / 1.2 | 26.0 / 42.4 |
+| real 663 | 2 | zoom | 10 % | 18.7 / 23.3 | 6.4 / 8.2 | 12.7 / 1.2 | 28.1 / 41.4 |
+| synthetic-5000 | 2 | pan | 100 % | 15.6 / 32.7 | 5.8 / 8.5 | 10.6 / 1.4 | 26.7 / 41.7 |
+| synthetic-5000 | 2 | zoom | 100 % | 12.8 / 25.9 | 5.6 / 7.4 | 8.5 / 1.3 | 25.1 / 40.7 |
+
+At scale 2 with the atlas kept, the rest of the 5.0 to 6.5 ms is texture
+allocation 1.3 to 1.4, window encode 1.7 to 1.9, retire 0.7 to 0.8, Vello
+1.0 to 1.4, present 0.3.
+
+With mailbox presentation at scale 1 (real file, 3 sessions each), the
+render thread falls the same way and the frame rate moves:
+
+| Gesture | Zoom | Render thread, baseline | Render thread, atlas kept | fps, baseline | fps, atlas kept |
+| --- | --- | --- | --- | --- | --- |
+| pan | 100 % | 12.9 / 13.7 | 1.8 / 2.2 | 35.7 | 57.0 |
+| zoom | 100 % | 13.2 / 14.4 | 2.1 / 2.5 | 28.5 | 40.8 |
+| pan | 10 % | 13.9 / 23.3 | 3.3 / 3.9 | 28.3 | 49.1 |
+| zoom | 10 % | 13.1 / 28.9 | 3.1 / 3.7 | 30.0 | 41.5 |
+
+Mailbox is not the shipped mode and does not fix pacing; it shows what the
+render thread allows once Fifo's barrier is out of the way.
+
+**Pixel check.** Same view, separate launches, baseline against atlas
+kept (mailbox), after a short pan: the real file at scale 1 is identical
+at 100 % and fit (0 pixels differ). The other pairs differ in 0.2 to
+0.8 % of pixels, and every difference is a whole element that one side
+draws and the other does not, in both directions: a dashed arrow missing
+at baseline, a blue arrow missing with the atlas kept. That is Vello
+dropping images from an over-full atlas (`vello-atlas-silent-drop.md`),
+with a different eviction history in each run. No partial or shifted
+pixels. The anchor itself changes nothing visible; it does not fix the
+silent drops either.
+
+### Experiment: commit lead (`OXREACT_COMMIT_LEAD_MS`)
+
+The frame clock sets the commit deadline at `present_at - lead`, with
+`lead` the smoothed encode time clamped to 1/8 to 1/2 of an interval. With
+the atlas kept, at scale 1 (6 sessions, 2,894 frames), the timeline shows
+the latch at vsync + 13.4 ms (p5 8.4, p95 14.5), encode end at
+vsync + 16.7 and submit at vsync + 17.0 (p95 18.3). 76 % of frames reach
+the compositor after the 16.7 ms present target and the rest too close to
+it; all show one vsync later. The document committed at vsync + 5.1
+(p95 10.3), so the render thread waited about 8 ms for a frame it already
+had. The lead counts only the render thread's own time, not present
+(0.3 ms) or the compositor's latch margin.
+
+The knob replaces the lead with a fixed value. 15 ms (one frame behind):
+every session froze or drew 8 to 42 frames in the first burst and none
+after. 8 ms with the atlas kept: 4 of 4 sessions froze after one rAF (the
+first overlapped the end of another bench run; the other three ran
+alone). A
+deadline earlier than the document's commit seems to trigger the
+starvation already described in `docs/upstream/oxreact-canvas-frame-pacing.md`
+(`adopt_before` keeps swapping in a newer late frame, nothing presents,
+the compositor sends no frame callback, so no tick ever comes). B1 is not
+a one-line change; it needs the latch to take the newest committed frame
+as soon as it is ready, and a lead that counts present and the
+compositor's margin.
+
+## Avenues ranked
+
+"Addresses" is the ms of the scale-1 render thread (p50, real file, pan
+100 %, 12.9 ms baseline; scale 2 in brackets, 17.7 ms) that the avenue
+removes or moves, from the numbers above.
+
+| Avenue | Addresses (ms) | Expected gain | Effort | Risk | Measured? |
+| --- | --- | --- | --- | --- | --- |
+| **B0 (new): keep Vello's image atlas** across scenes without images | 10.5 of 12.9 (12.7 of 17.7) | render thread to 2.4 to 4.5 ms (5.0 to 6.5 at scale 2). Mailbox: 36 to 57 fps (scale 1 pan), 31 to 45 (scale 2). Fifo stays 30 until B1 | S: the experiment is 60 lines; a proper fix also drops the dirty re-mark workaround, or patches Vello to keep the atlas for patchless scenes | Low: one transparent pixel per scene; pixel check above. Watch the nested-mutter freeze rate at scale 2 | Yes |
+| **B1: frame pacing** | after B0, the 0.4 to 1.4 ms by which frames miss the present target; before B0, none (13 to 16 ms render + 0.3 present does not fit 16.7) | 30 to 60 fps at scale 1 if the document commits in time (it does at 100 %: vsync + 3.5 to 10.6) | M | Medium: the naive knob froze the page | Knob tried, not viable |
+| **C1: cache the selection colour** | 0 on the render thread; 3.7 ms of document JS per redraw at 100 % (perf-pan-zoom.md) | earlier commits, which B1 needs at 60 Hz | S | Low | Earlier, not re-measured |
+| **B3: skip empty canvases** | 2 of 3 rasters per frame. After B0: 1.0 to 1.2 ms at scale 1 (0.6 to 0.8 + 0.4), about 2.5 ms at scale 2 (their alloc, retire and Vello). Before B0 it would not remove the churn: the path atlas is also patchless | 1 to 2.5 ms | S | Low | Per-raster records |
+| **B9 (new): reuse canvas bitmap textures** instead of allocating one per raster | scale 1: 0.1; scale 2: 1.3 to 1.8 alloc + 0.7 to 1.7 retire | about 2 ms at scale 2 (less after B3) | S to M | Low to medium (a texture still read by an in-flight frame must not be reused) | Yes (stage times) |
+| **B7: memory blocks / replay failed draws** | steady state 0; synthetic 50 % at scale 2: frames of 0.1 to 0.8 s and freezes | stability on large zoom-outs | S to M | Low | Indirect |
+| **B4: composite canvases into the window pass** | canvases are already instances in the window raster; what is left is the tile copy and the present blit: about 0.1 to 0.5 of the 0.7 (1.8) ms window encode and 0.1 ms blit | under 0.5 ms | M | Medium | Yes (stage times) |
+| **B2: image-only fast path** | after B0 the static raster is 0.35 to 0.8 ms CPU and 0.35 to 0.75 ms GPU | under 1 ms | M to L | Medium (clip, transform, alpha) | Yes |
+| **B6: Vello AA / fine-raster knobs** | Oxreact already uses `AaConfig::Area`, Vello's cheapest mode; nothing cheaper to switch to | about 0 | S | - | By reading `vello_options` |
+| **B5: damage tracking** | pans redraw everything (0); non-pan frames are bounded by the post-B0 render thread, 2.4 ms | under 2 ms, and only for selection and edits | L | Medium | No |
+
+## Recommended order
+
+1. **B0, keep the atlas.** 80 % of the render thread for a small change.
+   It is also the likely root of two correctness bugs already drafted
+   upstream: the path atlas is a patchless scene rendered after the
+   canvases, so on a frame where the interactive canvas has images
+   (hairline strokes become images), nothing re-marks the overrides and
+   the static canvas samples an empty new atlas. That matches "select,
+   then pan, and the drawing disappears" (`oxreact-hairline-blank-canvas.md`).
+   Not verified; worth one test when B0 lands.
+2. **B1, pacing.** After B0 it is the only thing between 30 and 60 fps at
+   scale 1. Do it together with the `adopt_before` starvation fix.
+3. **C1, selection colour.** Cheap, and it moves commits earlier, which
+   B1 needs at 100 % zoom.
+4. **B3, skip empty canvases**, then **B9, texture reuse.** Together about
+   1 ms at scale 1 and 3 to 4 ms at scale 2, which matters on zenbook.
+5. **B7** for stability on large zoom-outs.
+6. Stop there and re-measure on zenbook (Iris Xe, scale 2) before B4, B2
+   or B5. On athens none of them can address more than 1 ms after B0.
+
+## Not measured
+
+- GPU timestamps inside Vello's passes (see Method): GPU numbers are
+  submit-and-poll times, inflated by clock-down for small work.
+- B1 itself: the knob froze the page; the real change was out of scope.
+- Zenbook, real GNOME session, Tauri: athens headless only.
+- Scale 2 with Fifo and the atlas kept: 6 of 7 sessions froze in the
+  nested compositor, so scale-2 comparisons use mailbox.
+- The synthetic file below 50 % zoom: the 30 % zoom burst timed out
+  waiting on the runtime's channel at baseline already.
+
+## Reproduce
+
+Fork: `perf` (`dda07faa` timing, `2588a0f1` commit-lead knob, `2d3322d1`
+atlas knob). Build excal on it from `hosts/oxreact` of the
+`forked-runtime` worktree: set `branch` to `perf` and `commit` to the
+hash in `oxreact-fork.json`, then
+`CARGO_BUILD_JOBS=6 nice -n 19 npm run build:forked-bench`.
+
+```sh
+F=../../bench/fixtures/synthetic-5000.excalidraw
+OXREACT_RENDER_TIMING=1 bench/headless-mutter.sh node bench/panzoom.mjs \
+  oxreact dist/excal-bench-forked $F --runs 1 --zooms 1,0.5 --out r1.json
+node bench/panzoom-merge.mjs all.json r1.json r2.json r3.json
+node bench/render-split-report.mjs all.json
+# GPU times: OXREACT_RENDER_TIMING=sync. Atlas experiment:
+# OXREACT_VELLO_KEEP_ATLAS=1. Scale 2: MON=2560x1600@60 SCALE=2, and
+# OXREACT_PRESENT_MODE=mailbox to avoid the nested-mutter freeze.
+```
