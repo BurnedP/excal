@@ -209,6 +209,96 @@ redraw there. It saves up to 0.8 ms per redraw with throttling off, and
 2.6 ms in any frame where React has just written styles before the read.
 It is cheap insurance, not a frame-rate change.
 
+## Real session (Fifo is safe)
+
+On 2026-12-15 at 21:40, on athens in Agustin's own GNOME Shell 51.1 Wayland session (wayland-0), with
+him away. The screen was not locked (`GetActive` false) and the displays
+were on (`PowerSaveMode` 0, checked before every session). Two 1920x1080
+monitors at 60 Hz, scale 1. His excal was closed. Every test process was
+ours, ended by `timeout` or by the harness. Nothing was left running.
+
+- `vkcube --wsi wayland --present_mode 2` (FIFO, `wp_fifo_v1` in the
+  protocol trace): 60 s, 3,556 presents, 59.7 fps, longest gap 75 ms. A
+  control run after the excal sessions gave the same: 59.7 fps, longest
+  gap 69 ms. In the headless mutter the same command froze within 0.4
+  to 16 s, every time.
+- The B1 bench build (`dev.excal.app.bench`, fork `bb48eebe` with C1),
+  under Fifo, on the real file with the usual bursts: 6 of 6 sessions
+  completed with no freeze. fps per session: pan 100 % 59.0 to 60.5,
+  zoom 100 % 58.8 to 60.3, pan fit 51.1 to 59.2, zoom fit 55.3 to 58.0.
+  Wheel-to-submit p50: 8.4 to 14.9 ms (pan 100 %), 22.7 to 27.3 ms (pan
+  fit).
+
+Verdict: Fifo is safe in a real GNOME 51 session with B1. The freeze
+belongs to the headless nested mutter used by the bench. The default
+present mode stays Fifo. Headless bench runs that need 60 Hz should use
+`OXREACT_PRESENT_MODE=mailbox`.
+
+## B7: long frames on zoom changes (measured, not fixed)
+
+Tool: `bench/zoomout.mjs` (branch `forked-runtime`). One gesture zooms
+out from 100 % to fit (60 Ctrl+wheel events at 60 Hz), the other zooms
+back in. It reports frame gaps from the first wheel event to 1.5 s after
+the last, and splits each gap over 50 ms into render-thread stages and
+document time. Build: B1 + C1, mailbox, 3 sessions (2 for scale 2
+synthetic).
+
+| Run | Gesture | Max frame (ms) | Frames over 50 ms | Render thread in the longest gap (ms) | of which Vello / alloc / eviction / retire | Canvases replayed | Document, commit to commit (ms) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| real, scale 1 | out | 579 to 719 | 7 to 8 | 498 to 617 | 293-382 / 39-56 / 77-82 / 34-42 | 774 to 1,023 | 279 to 378 |
+| real, scale 1 | in | 382 to 390 | 2 | 85 to 90 | 74-76 / 2 / 0 / 0 | 82 | 298 to 303 |
+| real, scale 2 | out | 167 to 663 | 4 to 6 | 147 to 628 | 111-225 / 16-56 / 0-276 / 11-43 | 87 to 344 | 64 to 184 |
+| real, scale 2 | in | 425 to 452 | 2 to 5 | 121 to 137 | 87-100 / 17-19 / 0 / 10 | 82 | 300 to 315 |
+| synthetic-663, scale 1 | out | 1,058 to 1,258 | 8 to 10 | 904 to 1,088 | 523-659 / 79-119 / 182-188 / 56-61 | 1,376 to 1,634 | 539 to 586 |
+| synthetic-663, scale 1 | in | 319 to 470 | 1 to 3 | 2 to 20 | small | 0 to 8 | 301 to 487 |
+| synthetic-5000, scale 1 and 2 | out | over the 12 s test-control timeout | - | - | - | - | - |
+
+As the zoom settles, Excalidraw redraws every visible element's cached
+canvas at the new zoom, all in one task. That costs two things:
+
+1. **Document thread, 280 to 590 ms.** Excalidraw regenerates the element
+   bitmaps, and each one goes through Oxreact's Canvas 2D recorder. Zooming
+   in is almost all this (render thread 2 to 137 ms of a 320 to 450 ms
+   gap). Not split further. A CPU profile would separate Excalidraw's own
+   work from Oxreact's Canvas JS (`DOMMatrix` per transform, stream buffer
+   growth, seen in perf-pan-zoom.md).
+2. **Render thread, one tick of 0.5 to 1.1 s** that replays 770 to 1,630
+   canvases:
+   - Vello: one full `render_to_texture` per canvas, about 0.38 ms each,
+     almost all fixed cost (buffers, bind groups, 15 dispatches) for tiny
+     scenes.
+   - Allocation: a new texture per canvas version.
+   - Eviction: the new versions push the canvas GPU budget over 1 GiB
+     before the old versions retire, so live canvases are read back to host
+     memory.
+   - Retire: dropping the old versions.
+
+Of the candidate causes, the atlas is not it. The long gaps dropped 0
+images on the real file at scale 1, 28 at scale 2 and 40 on synthetic-663,
+against 770 to 1,630 canvases replayed. Memory-block allocation is part
+of the allocation column (39 to 119 ms), not a separate spike. The GPU
+budget eviction does show up: a budget of 2 GiB
+(`OXREACT_CANVAS_GPU_BUDGET_MB=2048`, real file, scale 1) removes eviction
+and most of retire. The worst frame goes from 579-719 ms to 517-535 ms.
+That trades VRAM headroom for 15 %, not a fix.
+
+No small, safe fix exists, so nothing was changed. Options, by gain per
+effort:
+
+| Option | Addresses | Effort | Risk |
+| --- | --- | --- | --- |
+| Eviction aware of pending retirement: when the overage is covered by versions the same drain already freed, do not read live canvases back | eviction 77 to 276 ms, part of retire | S to M (1 day) | Medium: VRAM peaks above the budget until retire (the OOM history) |
+| Batch small canvas rasters: one Vello scene for many element canvases in an atlas, then copy each region into its bitmap | most of the Vello 290 to 660 ms (one call instead of 800 to 1,600) | L (3 to 5 days) | Medium: canvases that sample canvases, text coverage passes, filters must keep their order |
+| Canvas bitmap texture pool (B9) | allocation 39 to 119 ms, part of retire | M | Low to medium |
+| Time-slice the drain (replay at most about 8 ms per tick, present the old frame meanwhile) | keeps the cursor and UI moving; the zoomed picture arrives no sooner | M | Medium |
+| Oxreact Canvas JS (`DOMMatrix` reuse, stream buffers) | part of the 280 to 590 ms document time, share unknown until profiled | M | Low |
+| Excalidraw: regenerate element caches progressively after a zoom (upstream PR) | the document half and the replay burst together | M, upstream | Depends on the maintainers |
+
+My pick, if one more avenue is worth it: the eviction rule first (cheap,
+-15 % measured with the budget knob), then batching small canvas rasters.
+That is the only option that attacks the largest single cost on our
+side. A profile of the zoom-in gap should come before any JS-side work.
+
 ## Method
 
 ### Instrumentation (fork, branch `perf`)
