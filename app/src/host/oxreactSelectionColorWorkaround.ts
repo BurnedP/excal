@@ -26,7 +26,7 @@ export interface StyledElement {
   readonly className?: unknown;
   readonly tagName?: string;
   readonly classList?: { contains(token: string): boolean };
-  closest?(selector: string): StyledElement | null;
+  readonly parentElement?: StyledElement | null;
 }
 
 export interface StyleLike {
@@ -57,8 +57,11 @@ export function isSelectionColorSource(element: StyledElement | null | undefined
  * when the element is not inside one.
  */
 export function themeKey(element: StyledElement): string | null {
-  const container = element.closest?.(".excalidraw") ?? null;
-  return typeof container?.className === "string" ? container.className : null;
+  // A parent walk with classList, not closest(): Oxreact's closest()
+  // flushes styles (0.28 ms with styles just written), classList does not.
+  let at: StyledElement | null | undefined = element;
+  while (at && !at.classList?.contains("excalidraw")) at = at.parentElement;
+  return typeof at?.className === "string" ? at.className : null;
 }
 
 /**

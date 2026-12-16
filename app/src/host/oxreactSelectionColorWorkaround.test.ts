@@ -11,24 +11,14 @@ import {
 
 interface FakeElement extends StyledElement {
   className: string;
-  parent?: FakeElement;
 }
 
 function element(tagName: string, className: string, parent?: FakeElement): FakeElement {
   const node: FakeElement = {
     tagName,
     className,
-    parent,
+    parentElement: parent ?? null,
     classList: { contains: (token: string) => node.className.split(/\s+/).includes(token) },
-    closest(selector: string) {
-      const token = selector.replace(/^\./, "");
-      let at: FakeElement | undefined = node;
-      while (at) {
-        if (at.className.split(/\s+/).includes(token)) return at;
-        at = at.parent;
-      }
-      return null;
-    },
   };
   return node;
 }
