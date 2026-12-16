@@ -32,3 +32,7 @@ Rule: no GPU-using test (headless mutter, bench, OXREACT_GPU_TESTS, launching ex
 ## 2026-12-15: agent builds filled the disk (25 GB -> 0.8 GB in ~30 min)
 Pattern: the Opus agent built the whole Oxreact workspace (debug + tests) inside ~/Projects/oxreact-fork: target/ reached 24 GB. Day before: ~7.5 GB of Tauri, core and Oxreact runtime builds left behind. The disk also holds ~90 GB of permanent big items (Documents, ComfyUI, Videos, caches), so one big build fills it.
 Rule: agent Rust builds use one shared CARGO_TARGET_DIR, build only the crates they change (never full workspace + tests unless asked), `cargo clean` when done, and stop below 15 GB free. Briefs state this explicitly.
+
+## 2026-12-15: my map's pick (B2) aimed at the wrong cost
+Pattern: the optimization map recommended B2 (image-only fast path) on the theory that Vello rasterizing was step 5. A0's per-stage timers showed 10.5 of 12.9 ms was Vello re-allocating its image atlas every frame after an empty scene shrank it to 1x1. A ~165-line vendored fix (B0) took 62-81% off; B2 would now save under 2 ms.
+Rule: on a perf problem, the first deliverable is a per-stage split, not a ranked list of fixes. Put "measure first" in the plan, and hold every recommendation as conditional until the split is in.

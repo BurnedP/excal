@@ -38,7 +38,7 @@ Order: A0 first, then the B avenues by expected impact, each measured before/aft
 - [x] B0 keep Vello's atlas: render thread 13-19 -> 2-6 ms, fewer dropped images (fork perf b11651f8). Headless Fifo freezes = nested mutter bug (vkcube freezes too); real-session check on Agustin's list.
 - [x] B1 pacing: latch on commit (fork bb48eebe). Real file scale 1 Fifo 30 -> 60 fps, wheel-to-submit 41 -> 18.6 ms. Headless Fifo freezes = nested compositor bug; real GNOME session: vkcube + 6/6 bench sessions at 59-60 fps, no freeze (e1d0585). Fifo stays default.
 - [x] B7 measured (85f9b52): zoom-settle hitch 0.4-1.2 s = Excalidraw regenerating every element bitmap (page 280-590 ms) + render thread replaying 770-1630 canvases at ~0.38 ms fixed Vello cost each. No small fix. Options for Agustin: eviction counting pending frees (~15%), batch small canvas rasters into one Vello call (biggest), texture pool, upstream progressive regeneration.
-- [ ] Ship perf build to athens (pin perf, drive checks, install with rollback)
+- [x] Shipped to athens (de37f51): pin perf bb48eebe, drive 14/14, vitest 164/164, sha256 4c3d3986..., rollback excal-fork-trial-6831c3a + excal-stock-0.6.1. perf pushed to BurnedP/oxreact as backup.
 - [x] C1 selection colour cache (df1b5a3): insurance, not a frame-rate gain with throttling on.
 - [ ] Rank B1..B7 (+ C1, cheap) by measured share; then implement in that order with a before/after number each.
 - [ ] Stop rule: 60 Hz pan/zoom on the large fixture at scale 1, or two avenues in a row under 10% gain.
