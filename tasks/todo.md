@@ -36,7 +36,7 @@ Order: A0 first, then the B avenues by expected impact, each measured before/aft
 - [x] A0. Split render-thread time per stage (drain, Vello encode, raster, composite), per canvas, release build. Baseline at scale 1 and 2.
 - [x] A0 result (docs/perf-render-thread.md): 10.5 of 12.9 ms is Vello re-allocating its image atlas every frame (empty scenes shrink it to 1x1). New order: B0 keep atlas -> B1 pacing -> C1 -> B3 -> B9 reuse textures -> B7. B2/B4/B5 < 1-2 ms after B0, B6 ~0.
 - [x] B0 keep Vello's atlas: render thread 13-19 -> 2-6 ms, fewer dropped images (fork perf b11651f8). Headless Fifo freezes = nested mutter bug (vkcube freezes too); real-session check on Agustin's list.
-- [ ] B1 pacing (goal 60 fps Fifo scale 1)
-- [ ] C1 selection colour cache
+- [x] B1 pacing: latch on commit (fork bb48eebe). Real file scale 1 Fifo 30 -> 60 fps, wheel-to-submit 41 -> 18.6 ms. Headless Fifo now always freezes (compositor bug); real-session check running.
+- [x] C1 selection colour cache (df1b5a3): insurance, not a frame-rate gain with throttling on.
 - [ ] Rank B1..B7 (+ C1, cheap) by measured share; then implement in that order with a before/after number each.
 - [ ] Stop rule: 60 Hz pan/zoom on the large fixture at scale 1, or two avenues in a row under 10% gain.
