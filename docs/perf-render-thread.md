@@ -137,6 +137,78 @@ should keep spinning, and so should `dist/excal-forked` panning a large
 file. If either freezes, the fix is to default to mailbox where the
 surface offers it, or to add a present watchdog (B1 territory).
 
+## B1 result (frame pacing)
+
+Fork `perf` `bb48eebe`. After the first present, the render thread
+latched only at the commit deadline: present time minus the smoothed
+encode time. That waited even when the document had committed 8 ms
+earlier, and it left no room for present and the compositor. Now the
+render thread also latches as soon as a commit arrives and the document
+has answered the pending tick (`TickChannel::answered`: not busy, and the
+last tick sent is this one). A late commit still latches at the deadline.
+The change is 10 lines plus a unit test. It also removes the
+`OXREACT_COMMIT_LEAD_MS` knob.
+
+The knob's earlier freezes were not the knob. Under mailbox, lead 8 ms ran
+at 59.5 fps (2 sessions, no freeze). Under Fifo it froze, like everything
+that commits at 60 Hz in the nested mutter (see the B0 freeze section).
+
+Before is B0 (`b11651f8`), after is B1. Medians of 3 sessions. Latency
+runs from the runtime receiving a wheel event to the submit of the first
+frame committed after it (p50):
+
+| Run | fps before | fps after | Latency before (ms) | Latency after (ms) |
+| --- | --- | --- | --- | --- |
+| real, scale 1, Fifo: pan 100 % / zoom 100 % / pan fit | 30.1 / 30.2 / 30.2 | 60.1 / 60.0 / 59.0 | 41.0 / 36.2 / 36.4 | 18.6 / 24.5 / 27.0 |
+| real, scale 1, mailbox: pan / zoom 100 %, pan / zoom fit | 40.9 / 48.7 / 50.1 / 40.2 | 60.3 / 60.2 / 60.1 / 59.2 | 30.4 / 27.2 / 27.2 / 29.8 | 11.5 / 20.6 / 26.8 / 15.8 |
+| synthetic, scale 1, mailbox: pan / zoom 100 %, pan / zoom 50 % | 41.4 / 42.3 / 45.2 / 38.8 | 59.2 / 60.2 / 60.3 / 54.7 | 28.9 / 29.7 / 28.4 / 30.5 | 14.4 / 22.2 / 16.6 / 18.4 |
+| real, scale 2, mailbox: pan / zoom 100 %, pan / zoom fit | 44.4 / 44.0 / 43.9 / 42.0 | 60.2 / 59.4 / 50.1 / 56.4 | 28.7 / 28.8 / 28.8 / 28.9 | 17.6 / 14.0 / 24.8 / 17.6 |
+
+The render thread does not change (1.7 to 6.2 ms p50). Latency is lower
+in every row.
+
+**Freezes.** Mailbox: none in 18 sessions, before or after. Fifo in the
+headless mutter: every B1 session froze (9 of 9 attempts on the real
+file, 9 of 9 on the synthetic one). It always happened after the first
+two or three 60 fps bursts, and the last burst (zoom at fit) never
+completed. Before, on B0: 0 of 3 and 2 of 5 at scale 1, and 7 of 7 at
+scale 2 (stopped there). This is the compositor bug from the B0 section,
+which freezes vkcube at 60 Hz in 6 of 6 runs: B1 makes Oxreact commit
+every vsync, like vkcube. The Fifo rate rises beyond what B0 raised it to,
+and no change on our side can avoid that in the headless mutter. On a
+real session this needs the check already on Agustin's list (vkcube,
+then `excal-forked` panning). If the real session freezes too, the
+answer is mailbox where the surface offers it.
+
+## C1 result (selection colour cache)
+
+excal `main` `4b408cb` and `df1b5a3`, `app/src/host/oxreactSelectionColorWorkaround.ts`,
+installed from `main.tsx` on Oxreact only, with a vitest file (6 tests).
+On Excalidraw's `.excalidraw` container and interactive canvas,
+`getComputedStyle(...)` answers `--color-selection` from a cache keyed by
+the container's class list (the theme is one of its classes). The real
+call runs only when another property is read. It finds the container
+with a `parentElement` walk and `classList`, because Oxreact's
+`Element.closest` flushes styles (0.28 ms per call right after a style
+write).
+
+Measured in the page (`getComputedStyle` + `getPropertyValue`, 120 wheel
+events, real file, scale 1, mailbox, 3 sessions):
+
+| Case | Before (ms per read) | After |
+| --- | --- | --- |
+| Shipped settings (render throttling on), 100 % / fit | 0.02 to 0.03 / 0.03 to 0.04 | 0.02 / 0.01 |
+| Throttling off, 100 % / fit | 0.08 to 0.10 / 0.65 to 0.81 | 0.02 / 0.02 |
+| Read right after a style write (micro bench) | 2.59 | 0.023 |
+
+Excalidraw's static redraw is unchanged: 0.73 to 0.84 ms at 100 %, 7.3 to
+8.1 ms at fit. With throttling on, the 3.7 ms of
+[perf-pan-zoom.md](perf-pan-zoom.md) no longer appears in a pan. The read
+lands when no style is dirty, so the cache saves about 0.02 ms per
+redraw there. It saves up to 0.8 ms per redraw with throttling off, and
+2.6 ms in any frame where React has just written styles before the read.
+It is cheap insurance, not a frame-rate change.
+
 ## Method
 
 ### Instrumentation (fork, branch `perf`)
