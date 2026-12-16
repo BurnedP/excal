@@ -7,6 +7,7 @@ import { installWheelNormalizer } from "./input/wheel";
 import { isOxreactRuntime } from "./host/oxreact";
 import { installHairlineWorkaround } from "./host/oxreactCanvasWorkaround";
 import { installScaledClearWorkaround } from "./host/oxreactClearWorkaround";
+import { installSelectionColorCache } from "./host/oxreactSelectionColorWorkaround";
 
 installWheelNormalizer(window);
 
@@ -18,6 +19,13 @@ if (isOxreactRuntime() && typeof CanvasRenderingContext2D !== "undefined") {
   // lose their outlines) and copies every window-sized canvas into Vello's
   // image atlas each frame; see host/oxreactClearWorkaround.ts.
   installScaledClearWorkaround(CanvasRenderingContext2D.prototype as never);
+}
+
+// Oxreact 0.6.1 runs a full layout for Excalidraw's per-render read of
+// --color-selection (3.7 ms at 100 % zoom); see
+// host/oxreactSelectionColorWorkaround.ts.
+if (isOxreactRuntime() && typeof window.getComputedStyle === "function") {
+  installSelectionColorCache(window as never);
 }
 
 const rootEl = document.getElementById("root");
