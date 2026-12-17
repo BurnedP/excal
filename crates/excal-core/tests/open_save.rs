@@ -346,6 +346,38 @@ fn save_readonly_file_returns_permission_denied() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("restore writable");
 }
 
+#[cfg(windows)]
+#[test]
+fn save_readonly_attribute_file_returns_permission_denied() {
+    use std::io::ErrorKind;
+
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("readonly.excalidraw");
+    let original = fixture("locked");
+    fs::write(&path, &original).expect("write original");
+    let mut perms = fs::metadata(&path).expect("metadata").permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&path, perms.clone()).expect("set read-only attribute");
+
+    for expected in [Some(hash(&original)), None] {
+        let err = save(&path, &fixture("edit"), expected.as_deref())
+            .expect_err("expected PermissionDenied");
+        match err {
+            CoreError::Io(io_err) => {
+                assert_eq!(io_err.kind(), ErrorKind::PermissionDenied);
+                assert_eq!(io_err.to_string(), "file is read-only");
+            }
+            other => panic!("expected Io(PermissionDenied), got {other:?}"),
+        }
+    }
+
+    assert_eq!(fs::read_to_string(&path).expect("read original"), original);
+    assert_eq!(dir_entries(dir.path()), vec!["readonly.excalidraw"]);
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    fs::set_permissions(&path, perms).expect("restore writable");
+}
+
 #[cfg(unix)]
 #[test]
 fn save_through_symlink_to_readonly_target_returns_permission_denied() {

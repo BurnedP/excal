@@ -21,6 +21,19 @@ fn save_with_hook(
     expected_hash: Option<&str>,
     after_fsync: impl FnOnce(),
 ) -> Result<FileDoc, CoreError> {
+    save_with_hooks(path, contents, expected_hash, after_fsync, || {})
+}
+
+/// `before_retry` runs on Windows when the rename is refused because another
+/// process holds the target open, before the hash re-check of the next
+/// attempt. Tests use it to change the file at that exact moment.
+pub(crate) fn save_with_hooks(
+    path: &Path,
+    contents: &str,
+    expected_hash: Option<&str>,
+    after_fsync: impl FnOnce(),
+    before_retry: impl FnMut(),
+) -> Result<FileDoc, CoreError> {
     validate_excalidraw(contents)?;
 
     let target = resolve_save_target(path)?;
@@ -30,8 +43,9 @@ fn save_with_hook(
     let tmp = prepare_temp_file(parent, contents, existing_perms)?;
     after_fsync();
 
-    inspect_existing(&target, path, expected_hash)?;
-    persist_temp_file(tmp, parent, &target)?;
+    let recheck = || inspect_existing(&target, path, expected_hash).map(drop);
+    recheck()?;
+    persist_temp_file(tmp, parent, &target, recheck, before_retry)?;
 
     let meta = fs::metadata(&target)?;
     Ok(FileDoc {
@@ -188,7 +202,14 @@ fn prepare_temp_file(
     Ok(tmp)
 }
 
-fn persist_temp_file(tmp: NamedTempFile, parent: &Path, target: &Path) -> Result<(), CoreError> {
+#[cfg(unix)]
+fn persist_temp_file(
+    tmp: NamedTempFile,
+    parent: &Path,
+    target: &Path,
+    _recheck: impl Fn() -> Result<(), CoreError>,
+    _before_retry: impl FnMut(),
+) -> Result<(), CoreError> {
     tmp.persist(target).map_err(|err| {
         drop(err.file);
         CoreError::Io(err.error)
@@ -196,6 +217,17 @@ fn persist_temp_file(tmp: NamedTempFile, parent: &Path, target: &Path) -> Result
 
     sync_dir(parent)?;
     Ok(())
+}
+
+#[cfg(windows)]
+fn persist_temp_file(
+    tmp: NamedTempFile,
+    _parent: &Path,
+    target: &Path,
+    recheck: impl Fn() -> Result<(), CoreError>,
+    before_retry: impl FnMut(),
+) -> Result<(), CoreError> {
+    crate::save_windows::persist_replacing(tmp, target, recheck, before_retry)
 }
 
 #[cfg(unix)]
@@ -257,11 +289,6 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
         }
         return classify_dir_sync_error(SyncDirPlatform::current(), err);
     }
-}
-
-#[cfg(not(unix))]
-fn sync_dir(_dir: &Path) -> std::io::Result<()> {
-    Ok(())
 }
 
 #[cfg(test)]

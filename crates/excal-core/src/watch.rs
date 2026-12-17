@@ -154,7 +154,21 @@ fn is_relevant_event(event: &Event, targets: &[PathBuf]) -> bool {
     event
         .paths
         .iter()
-        .any(|p| targets.iter().any(|target| p == target))
+        .any(|p| targets.iter().any(|target| same_path(p, target)))
+}
+
+/// Windows file names are case-insensitive: the user may open `Plan.excalidraw`
+/// while the directory entry, and so ReadDirectoryChangesW, says
+/// `plan.excalidraw`, and a tool's atomic rename may change the case.
+#[cfg(windows)]
+fn same_path(event_path: &Path, target: &Path) -> bool {
+    event_path == target
+        || event_path.to_string_lossy().to_lowercase() == target.to_string_lossy().to_lowercase()
+}
+
+#[cfg(not(windows))]
+fn same_path(event_path: &Path, target: &Path) -> bool {
+    event_path == target
 }
 
 fn run_debounce_loop(
@@ -294,5 +308,13 @@ mod tests {
         let target_modify = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)))
             .add_path(PathBuf::from("/tmp/dir/target.excalidraw"));
         assert!(is_relevant_event(&target_modify, &targets));
+    }
+
+    #[test]
+    fn relevant_event_matches_file_names_case_insensitively_only_on_windows() {
+        let targets = vec![PathBuf::from(r"C:\Docs\Plan.excalidraw")];
+        let other_case = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)))
+            .add_path(PathBuf::from(r"C:\docs\plan.EXCALIDRAW"));
+        assert_eq!(is_relevant_event(&other_case, &targets), cfg!(windows));
     }
 }

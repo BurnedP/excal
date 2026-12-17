@@ -359,3 +359,29 @@ fn watch_matching_known_hash_does_not_fire() {
         "matching known hash must not trigger an event"
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn watch_path_in_other_case_still_hears_atomic_replace() {
+    let dir = tempdir().expect("tempdir");
+    let on_disk = dir.path().join("plan.excalidraw");
+    fs::write(&on_disk, fixture("v1")).expect("write v1");
+    let opened_as = dir.path().join("PLAN.excalidraw");
+
+    let (tx, rx) = mpsc::channel::<FileDoc>();
+    let _watcher = watch(&opened_as, None, move |doc| {
+        let _ = tx.send(doc);
+    })
+    .expect("start watch");
+
+    let v2 = fixture("v2-case");
+    let mut tmp = NamedTempFile::new_in(dir.path()).expect("temp file");
+    std::io::Write::write_all(&mut tmp, v2.as_bytes()).expect("write tmp");
+    tmp.persist(&on_disk).expect("atomic rename");
+
+    let doc = rx
+        .recv_timeout(EVENT_TIMEOUT)
+        .expect("receive change under the on-disk case");
+    assert_eq!(doc.contents, v2);
+    assert_eq!(doc.path, opened_as);
+}
