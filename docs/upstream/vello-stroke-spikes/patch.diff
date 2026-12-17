@@ -1,0 +1,148 @@
+diff --git a/research/vello_research_tests/tests/regression.rs b/research/vello_research_tests/tests/regression.rs
+index edb0836..5f566c1 100644
+--- a/research/vello_research_tests/tests/regression.rs
++++ b/research/vello_research_tests/tests/regression.rs
+@@ -452,6 +452,58 @@ fn many_bins_cpu() {
+     many_bins(true);
+ }
+ 
++/// A stroked cubic that is nearly a straight line must stay between its ends.
++///
++/// Along this cubic, `flatten_euler` evaluates `espc_int` next to its cusp at -1. The inverse
++/// there gave s = -0.6 for a point of the parallel curve, and the outline ran about 560 units
++/// past the start of the segment.
++fn nearly_straight_cubic_stroke(use_cpu: bool) {
++    let mut path = BezPath::new();
++    path.move_to((32., 0.));
++    path.curve_to((673.9, -4.78), (1315.2, -4.77), (1718., 0.));
++    let mut scene = Scene::new();
++    scene.stroke(
++        &Stroke::new(4.0),
++        Affine::translate((600., 20.)),
++        palette::css::WHITE,
++        None,
++        &path,
++    );
++    let params = TestParams {
++        use_cpu,
++        ..TestParams::new("nearly_straight_cubic_stroke", 2330, 40)
++    };
++    let image = vello_research_tests::render_then_debug_sync(&scene, &params).unwrap();
++    assert_eq!(image.format, ImageFormat::Rgba8, "image should be Rgba8");
++    let width = usize::try_from(image.width).unwrap();
++    let mut drawn = 0;
++    for (index, pixel @ &[r, g, b, _]) in image.data.data().as_chunks::<4>().0.iter().enumerate() {
++        let x = index % width;
++        // The stroke starts at x = 632; its round cap reaches 2 px to the left of that.
++        if x < 628 {
++            assert_eq!([r, g, b], [0, 0, 0], "stroke drawn at x = {x}: {pixel:?}");
++        } else if r > 0 {
++            drawn += 1;
++        }
++    }
++    assert!(
++        drawn > 4000,
++        "the stroke itself should be drawn, got {drawn} pixels"
++    );
++}
++
++#[test]
++#[cfg_attr(skip_gpu_tests, ignore)]
++fn nearly_straight_cubic_stroke_gpu() {
++    nearly_straight_cubic_stroke(false);
++}
++
++#[test]
++#[cfg_attr(skip_gpu_tests, ignore)]
++fn nearly_straight_cubic_stroke_cpu() {
++    nearly_straight_cubic_stroke(true);
++}
++
+ /// Test for <https://github.com/linebender/vello/issues/1483>
+ ///
+ /// A stroke whose outer edge lies on the target's top edge must not fill the top row of tiles.
+diff --git a/research/vello_shaders/shader/flatten.wgsl b/research/vello_shaders/shader/flatten.wgsl
+index 2b8db3b..81194b4 100644
+--- a/research/vello_shaders/shader/flatten.wgsl
++++ b/research/vello_shaders/shader/flatten.wgsl
+@@ -87,6 +87,13 @@ const SUBDIV_LIMIT: f32 = 1.0 / 65536.0;
+ const K1_THRESH: f32 = 1e-3;
+ // Robust ESPC: below this value, evaluate ES rather than parallel curve
+ const DIST_THRESH: f32 = 1e-3;
++// Robust ESPC: the normal form is used only if its inverse maps the ends of the
++// integral back to s = 0 and s = 1 to within this. espc_int has a cusp at -1,
++// where its f32 value is pi/4 plus a 3/2-power term that rounding removes. On
++// nearly straight segments x = -1 - 2 * dist_scaled * k sits on that cusp, and
++// espc_int_inv_approx gives s far outside [0, 1]: the parallel curve then runs
++// past the end of the segment. Such segments use the low-distance form instead.
++const INVERSE_THRESH: f32 = 1e-2;
+ // Threshold for tangents to be considered near zero length
+ const TANGENT_THRESH: f32 = 1e-6;
+ 
+@@ -434,9 +441,20 @@ fn flatten_euler(
+                 int0 = espc_int_approx(b);
+                 let int1 = espc_int_approx(a + b);
+                 integral = int1 - int0;
+-                let k_peak = k0 - k1 * b / a;
+-                let integrand_peak = sqrt(abs(k_peak * (k_peak * dist_scaled + 1.0)));
+-                n_frac = integral * integrand_peak / a;
++                let s_start = (espc_int_inv_approx(int0) - b) / a;
++                let s_end = (espc_int_inv_approx(int1) - b) / a;
++                if abs(s_start) <= INVERSE_THRESH && abs(s_end - 1.0) <= INVERSE_THRESH {
++                    let k_peak = k0 - k1 * b / a;
++                    let integrand_peak = sqrt(abs(k_peak * (k_peak * dist_scaled + 1.0)));
++                    n_frac = integral * integrand_peak / a;
++                } else {
++                    a = k1;
++                    b = k0;
++                    int0 = pow_1_5_signed(b);
++                    integral = pow_1_5_signed(a + b) - int0;
++                    n_frac = (2. / 3.) * integral / a;
++                    robust = ESPC_ROBUST_LOW_DIST;
++                }
+             }
+             // Bound number of subdivisions to a reasonable number when the scale is huge.
+             // This may give slightly incorrect rendering but avoids hangs.
+diff --git a/research/vello_shaders/src/cpu/flatten.rs b/research/vello_shaders/src/cpu/flatten.rs
+index 52cfd73..a944ca6 100644
+--- a/research/vello_shaders/src/cpu/flatten.rs
++++ b/research/vello_shaders/src/cpu/flatten.rs
+@@ -304,6 +304,7 @@ fn flatten_euler(
+             // TODO: tune these thresholds
+             const K1_THRESH: f32 = 1e-3;
+             const DIST_THRESH: f32 = 1e-3;
++            const INVERSE_THRESH: f32 = 1e-2;
+             let mut a = 0.0;
+             let mut b = 0.0;
+             let mut integral = 0.0;
+@@ -328,11 +329,25 @@ fn flatten_euler(
+                 int0 = espc_int_approx(b);
+                 let int1 = espc_int_approx(a + b);
+                 integral = int1 - int0;
+-                let k_peak = k0 - k1 * b / a;
+-                let integrand_peak = (k_peak * (k_peak * dist_scaled + 1.0)).abs().sqrt();
+-                let scaled_int = integral * integrand_peak / a;
+-                let n_frac = scaled_int;
+-                (n_frac, EspcRobust::Normal)
++                // The inverse must map the ends of the integral back to s = 0 and s = 1.
++                // It does not near the cusp of espc_int at -1 (nearly straight segments),
++                // where s lands far outside [0, 1]. See `INVERSE_THRESH` in flatten.wgsl.
++                let s_start = (espc_int_inv_approx(int0) - b) / a;
++                let s_end = (espc_int_inv_approx(int1) - b) / a;
++                if s_start.abs() <= INVERSE_THRESH && (s_end - 1.0).abs() <= INVERSE_THRESH {
++                    let k_peak = k0 - k1 * b / a;
++                    let integrand_peak = (k_peak * (k_peak * dist_scaled + 1.0)).abs().sqrt();
++                    let scaled_int = integral * integrand_peak / a;
++                    let n_frac = scaled_int;
++                    (n_frac, EspcRobust::Normal)
++                } else {
++                    let f = |x: f32| x * x.abs().sqrt();
++                    a = k1;
++                    b = k0;
++                    int0 = f(b);
++                    integral = f(a + b) - int0;
++                    ((2. / 3.) * integral / a, EspcRobust::LowDist)
++                }
+             };
+             let n = (n_frac * scale_multiplier).ceil().clamp(1.0, 100.0);
+ 
