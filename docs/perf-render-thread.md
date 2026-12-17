@@ -234,7 +234,7 @@ belongs to the headless nested mutter used by the bench. The default
 present mode stays Fifo. Headless bench runs that need 60 Hz should use
 `OXREACT_PRESENT_MODE=mailbox`.
 
-## B7: long frames on zoom changes (measured, not fixed)
+## B7: long frames on zoom changes (fixed on `perf-zoom`, see "Zoom settle")
 
 Tool: `bench/zoomout.mjs` (branch `forked-runtime`). One gesture zooms
 out from 100 % to fit (60 Ctrl+wheel events at 60 Hz), the other zooms
@@ -298,6 +298,168 @@ My pick, if one more avenue is worth it: the eviction rule first (cheap,
 -15 % measured with the budget knob), then batching small canvas rasters.
 That is the only option that attacks the largest single cost on our
 side. A profile of the zoom-in gap should come before any JS-side work.
+
+## Zoom settle: profile (2026-12-17)
+
+B7 read the zoom freeze as two halves, the document's regeneration (280
+to 590 ms) and the render thread's replay. A CPU profile of the gesture
+(`bench/zoomout.mjs --profile`, split by `bench/profile-split.mjs`) and the
+frame timeline say otherwise. Real file, scale 1, mailbox.
+
+**The page is not the problem.** The longest document task of the zoom-out
+is 104 ms on Oxreact and 123 ms in Chromium (system Chrome, same prod
+bundle, `--runtime chromium`). Of Oxreact's 104 ms, Excalidraw's own code
+is 11 ms; the rest is the Canvas 2D and DOM bindings: the journal sink
+48 ms, `document.js` 16 ms, `canvas*.js` 18 ms, native canvas calls 6 ms.
+Chromium spends its time in the same place (`drawImage` 47 ms inclusive,
+native canvas calls 43 ms). B7's "document" column was commit-to-commit
+time: mostly the document blocked behind the render thread's tick, plus
+Excalidraw's 300 ms `shouldCacheIgnoreZoom` debounce after the last zoom
+step, which draws nothing and asks for no frame.
+
+**The render thread was the freeze, and most of it was one canvas.** In
+the 528 ms tick, 318 of the 815 submits were the static canvas. The
+document journal seals a canvas's command run whenever another canvas
+records (`deferRecord` in `canvas.ts`), so every element Excalidraw
+regenerates splits the static canvas's redraw into one more submit. Each
+submit was a full 1280x765 Vello raster plus a new texture version:
+254 ms of Vello, 1.2 GB of allocations (the 86 ms of `alloc`), and the
+GPU-budget eviction they caused.
+
+**The rest is per-raster fixed cost.** The median element canvas is 216
+pixels, yet each Vello render costs 0.28 ms on the CPU (resolve, a dozen
+buffer uploads and dispatches, a submit). Text pays it per line: every
+`fillText` rasters its own glyph coverage mask before the canvas raster,
+398 masks in the settle tick.
+
+Ranked fixes, by gain per effort:
+
+| Fix | Addresses | Effort |
+| --- | --- | --- |
+| Merge a canvas's submits within a drain and raster once | static canvas 254 ms Vello, 86 ms alloc, eviction | M |
+| Raster small independent canvases together (one Vello render, cells of a scratch texture) | element canvases, about 115 ms | M |
+| Defer and batch glyph masks with their canvases | about 130 ms of mask rasters | M |
+| Journal: stop sealing a run on every owner switch | document side, part of the 48 ms sink | M, upstream semantics |
+
+## Zoom settle: fix (2026-12-17, fork `perf-zoom`)
+
+Fork branch `perf-zoom` on top of `perf` `bbf33b42`, bench build pinned by
+`forked-runtime`. Eight commits; the first three carry most of the gain:
+
+- `a67b6d29` defers canvas rasters to the end of a resource drain. A
+  submit replays into a Vello scene; the canvas gets its version at once,
+  with the texture the raster will fill, and the next submit to the same
+  canvas extends the same scene. Rasters run when the drain ends, or
+  before a message that follows a watermark read: the sender flags those
+  (`ResourceMessage::boundary`), and only those prefixes can be named by a
+  frame or a readback, so no frame shows a raster that has not run or a
+  merge cut in half. A version something samples is sealed; finishing in
+  the order of last submits rasters every texture before the rasters that
+  read it. A failed allocation drops Vello and every pending scene, so
+  each deferred version keeps its streams and their prefixes and replays.
+- `a1c86d0a` rasters small independent deferred canvases in one Vello
+  render: each scene in its own cell of a scratch texture (on Vello's
+  16-pixel tile grid, clipped), then copied out.
+- `ad4b4186`, `f18e575d` defer solid-colour glyph masks with their canvas:
+  masks raster in shared cells, and one render pass per batch colours
+  them, one scissored draw per cell.
+- `a18622ce`, `d067f12d` keep a merge and a batch under half of Vello's
+  8192x8192 image atlas, counting every image a stream adds, so the
+  merged static canvas cannot overflow it (it did on synthetic-663).
+- `3d8d334c` (vendored `vello_encoding`) repacks the atlas largest first,
+  and before an image is dropped starts the atlas over once and places the
+  resolve's images largest first. At scale 2, Vello dropped 7211x2326
+  element canvases from an atlas that was 15 % full.
+
+The settle tick on the real file, scale 1: render thread 528 ms to 45 to
+65 ms, Vello 368 ms to 18 to 27 ms, 1,137 MiB allocated to 18 MiB, no
+eviction (was 6 to 132 ms).
+
+Before is `perf` `bbf33b42`, after `perf-zoom` `d067f12d`. `bench/zoomout.mjs`,
+mailbox, 3 sessions each, ranges (median). "Gap" is the longest time
+between presented frames; it includes Excalidraw's 300 ms wait after the
+last zoom step, when nothing is drawn and no frame is wanted. "Stall" is
+the gap minus that idle time: how long the window could not show a new
+frame. With 40 to 60 frames per gesture, p99 equals the maximum. The
+synthetic file's fit zoom is 10.3 %, the real file's 10 %, so "fit" and
+"10 %" are the same gesture here.
+
+| Run | Gesture | Gap before | Gap after | Stall before | Stall after | Gaps over 50 ms, before / after | Longest render tick, before / after |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| real, scale 1 | 100 % to fit | 504-607 | 368-400 | 483-576 (522) | 116-219 (121) | 6-8 / 2-5 | 439-533 / 45-65 |
+| real, scale 1 | fit to 100 % | 355-411 | 308-488 | 91-144 (110) | 51-133 (53) | 1-3 / 1-3 | 59-105 / 11-16 |
+| synthetic-663, scale 1 | 100 % to fit | 1,054-6,017 | 454-515 | 998-5,874 (1,577) | 140-165 (153) | 6-7 / 4-9 | 954-5,837 / 71-96 |
+| synthetic-663, scale 1 | fit to 100 % | 319-477 | 306-476 | 58-77 (64) | 48-57 (53) | 2-4 / 1-4 | 2-17 / 3-15 |
+| real, scale 2 | 100 % to fit | 142-8,485 | 357-415 | 142-8,444 (224) | 118-142 (134) | 5 / 6-7 | 108-8,400 / 50-73 |
+| real, scale 2 | fit to 100 % | 431-473 | 361-485 | 177-208 (205) | 67-129 (105) | 2-4 / 3-5 | 144-151 / 22-46 |
+| synthetic-663, scale 2 | 100 % to fit | 237-2,248 | 440-450 | 237-2,248 (322) | 143-193 (145) | 3-4 / 6-9 | 59-2,173 / 73-76 |
+| synthetic-663, scale 2 | fit to 100 % | 330-454 | 448-450 | 75-84 (77) | 82 (82) | 2 / 4-5 | 2-22 / 3-5 |
+
+Two sessions of the old build on synthetic-663 at scale 2 never finished:
+one render tick ran 9.6 s and test-control timed out. The new build has
+more gaps over 50 ms in some rows because it keeps presenting frames while
+Excalidraw regenerates the elements that come into view; the old build
+sat in one long gap instead. Those frames are now document time (50 to
+140 ms of paint for the regenerated elements), not render thread. One
+real-file session at scale 1 had a 219 ms stall in which the render thread
+(47 ms) and the document's paint (7 ms) account for little; the cause is
+open. Other work was loading the machine (load average 5 to 7) during
+these runs.
+
+**Pixels.** `bench/zoom-shots.mjs`, the settled view after each gesture,
+one view per launch, old build against new, every channel difference
+counted. Where neither build drops an image:
+
+| View | Pixels that differ | Largest difference | Over 24 levels |
+| --- | --- | --- | --- |
+| real, scale 1, 100 % after a pan | 127 | 12 | 0 |
+| real, scale 1, settled at fit | 5,027 (0.5 %) | 26 | 24 |
+| real, scale 1, back at 100 % | 300 | 12 | 0 |
+| real, scale 2, 100 % after a pan | 70 | 14 | 0 |
+
+Every difference is at a glyph edge. A cell offset changes the f32
+rounding of glyph outlines, which can move a mask pixel by one level (and,
+under hinting, round a glyph's baseline the other way); the coverage
+transfer amplifies that into up to 26 levels at the 1 to 2 pixel tall text
+at fit. No element differs. The batching makes this vary between runs of
+the new build too (up to 26 levels); the old build is bit-identical
+between runs.
+
+Elsewhere the old build drops images and the new one fewer. Real file at
+scale 2: 28 dropped (fit) and 21 (back at 100 %) before, 0 and 1 after; the
+differing pixels are elements the old build leaves out. Synthetic-663:
+both drop (its images exceed the atlas), 28 to 126 per session before, 16
+to 82 after, and the differences are the elements each one drops (the
+dashed arrow missing in the old build at 100 %, for one).
+
+Tests, all passing: oxreact-canvas 21 (4 new), oxreact-gpu lib 57 (7 new
+GPU tests: merge, watermark boundary, sampled canvas, replay after Vello
+goes, batched against alone, batched glyph masks, merge limit), oxreact-gpu
+`static_scene` 41 and `debug_overlays` 7, vendored `vello_encoding` 37 (2
+new). Three `static_scene` tests now read the watermark for the prefixes
+they read back, as frames and readbacks do. `drive.mjs` passes 14 of 14 on
+the bench build.
+
+Reproduce, from `hosts/oxreact` on `forked-runtime`:
+
+```sh
+# zoom gestures with the render split; --profile DIR adds CPU profiles,
+# --runtime chromium runs the same gesture in Chrome on a built web dir
+OXREACT_RENDER_TIMING=1 OXREACT_PRESENT_MODE=mailbox bench/headless-mutter.sh \
+  node bench/zoomout.mjs dist/excal-bench-forked $F --runs 3 --out z.json
+node bench/profile-split.mjs DIR/1-out.cpuprofile
+# pixel check: one view (z1, out, in) per launch, then compare
+OXREACT_PRESENT_MODE=mailbox bench/headless-mutter.sh \
+  node bench/zoom-shots.mjs dist/excal-bench-forked $F out a.png
+node bench/zoom-shots.mjs --compare a.png b.png
+```
+
+**Next.** The settle is now page-bound: the document's settle task (100 to
+120 ms, Chromium 123 ms on the same bundle) and then about 50 ms of
+render thread. In the document, 48 ms is the journal sink; a runtime that
+did not seal a canvas run on every owner switch would send about 300
+fewer submits per settle. On the render thread, Vello's CPU work for the
+glyph runs of a batch (18 to 27 ms) is the largest piece left.
 
 ## Installed (2026-12-17, athens)
 
