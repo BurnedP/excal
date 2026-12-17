@@ -35,6 +35,18 @@
   </picture>
 </p>
 
+## Download
+
+Get the latest build from the [Releases page](https://github.com/BurnedP/excal/releases). Builds are alpha and unsigned. Pick one file:
+
+| System | File | First launch |
+|---|---|---|
+| Linux x86_64 | `excal-<version>-linux-x86_64.AppImage` | `chmod +x` it, then run it. The `.tar.gz` holds the bare binary. |
+| macOS, Apple Silicon | `excal-<version>-macos-arm64.dmg` | Drag excal to Applications. macOS blocks it once: **System Settings > Privacy & Security > Open Anyway**. |
+| Windows x64 | `excal-<version>-windows-x64-setup.exe` | SmartScreen warns: **More info > Run anyway**. The `.zip` holds a portable `excal.exe`. |
+
+`SHA256SUMS.txt` lists the checksum of every file: `sha256sum --check --ignore-missing SHA256SUMS.txt`.
+
 ## What it is
 
 excal opens each `.excalidraw` file in its own native window. The editor is upstream [Excalidraw](https://github.com/excalidraw/excalidraw), unmodified, pinned to the same snapshot excalidraw.com runs, so every shape, binding and elbow arrow behaves the same, and opening then saving a file keeps every element field.
