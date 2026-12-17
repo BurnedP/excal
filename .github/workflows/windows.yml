@@ -1,0 +1,103 @@
+# Windows x64 build and tests.
+#
+# Manual trigger only, like macos.yml: Windows runners bill at 2x the
+# minutes on a private repo, so this never runs on push. Run it from the
+# Actions tab or:
+#   gh workflow run windows.yml && gh run watch
+#
+# Output: dist/excal.exe (one self-contained executable) and whatever
+# installer Oxreact makes under dist/installers, as a workflow artifact.
+# Unsigned: SmartScreen warns on first launch ("More info" -> "Run anyway").
+
+name: Windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "25"
+          cache: npm
+          cache-dependency-path: |
+            app/package-lock.json
+            hosts/oxreact/package-lock.json
+
+      - name: Rust toolchain
+        run: |
+          rustup show
+          cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            hosts/oxreact/native -> target
+
+      # The core is where platform differences can lose data (MoveFileExW
+      # over a held file, no directory fsync, ReadDirectoryChangesW). Run it
+      # first and fail fast.
+      - name: excal-core tests
+        run: cargo test -p excal-core
+
+      - name: Oxreact native module tests
+        run: cargo test --manifest-path hosts/oxreact/native/Cargo.toml
+
+      - name: App tests
+        working-directory: app
+        run: |
+          npm ci
+          npm test
+
+      # `npm run build` ends with the Unix `sync`, so call the CLI directly.
+      - name: Build excal.exe
+        working-directory: hosts/oxreact
+        run: |
+          npm ci
+          npx oxreact build
+
+      - name: List output
+        working-directory: hosts/oxreact/dist
+        run: |
+          Get-ChildItem -Recurse | Select-Object FullName, Length | Format-Table -AutoSize
+          if (-not (Test-Path excal.exe)) { throw "dist/excal.exe is missing" }
+
+      # Smoke check that the executable loads (no missing DLLs) without
+      # opening a window. The notices must ship with the app anyway.
+      - name: Third-party notices
+        working-directory: hosts/oxreact/dist
+        continue-on-error: true
+        run: |
+          $p = Start-Process -FilePath .\excal.exe -ArgumentList '--third-party-notices' `
+            -RedirectStandardOutput THIRD_PARTY_NOTICES.txt -NoNewWindow -PassThru
+          $null = $p.Handle  # without it ExitCode stays empty
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "excal.exe --third-party-notices hung" }
+          if ($p.ExitCode -ne 0) { throw "excal.exe --third-party-notices exited $($p.ExitCode)" }
+          "THIRD_PARTY_NOTICES.txt: $((Get-Item THIRD_PARTY_NOTICES.txt).Length) bytes"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: excal-windows-x64
+          path: |
+            hosts/oxreact/dist/excal.exe
+            hosts/oxreact/dist/THIRD_PARTY_NOTICES.txt
+            hosts/oxreact/dist/installers/*
+          if-no-files-found: error
+          retention-days: 14
