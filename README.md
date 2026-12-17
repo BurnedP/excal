@@ -13,7 +13,7 @@
   <img alt="Status: pre-alpha" src="https://img.shields.io/badge/status-pre--alpha-orange">
   <img alt="Linux" src="https://img.shields.io/badge/Linux-daily%20use-2ea44f">
   <img alt="macOS" src="https://img.shields.io/badge/macOS-CI%20built-blue">
-  <img alt="Windows" src="https://img.shields.io/badge/Windows-in%20progress-lightgrey">
+  <img alt="Windows" src="https://img.shields.io/badge/Windows-CI%20built-blue">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-black">
 </p>
 
@@ -50,7 +50,7 @@ On macOS, use `Cmd` instead of `Ctrl`.
 |---|---|
 | **Linux** (x86_64, Wayland and X11) | Used daily on GNOME 51, NVIDIA and Intel. Desktop integration and file association included. |
 | **macOS** (Apple Silicon) | Built and tested in CI. The app is ad-hoc signed, not notarized. |
-| **Windows** (x64) | Build support in progress. See [Windows](#windows). |
+| **Windows** (x64) | Built and tested in CI, with an NSIS installer. Not yet run by a person. |
 
 ## Build from source
 
@@ -109,9 +109,27 @@ No Mac at hand? The [macOS workflow](.github/workflows/macos.yml) builds the app
 
 ### Windows
 
-<!-- windows-section: filled in once the Windows CI run is green -->
+Also needs:
+- **Visual Studio 2022 Build Tools**, with the "Desktop development with C++" workload
+- Rust's `x86_64-pc-windows-msvc` toolchain (the rustup default)
+- **NSIS 3.11** for the installer
 
-Windows support is being brought up now: a CI workflow, plus a review of the save and file-watch paths for Windows semantics. This section will get exact, CI-verified steps when that lands.
+If the runtime build stops with an error about libclang or nasm, run `winget install LLVM.LLVM NASM.NASM`.
+
+```powershell
+choco install nsis --version=3.11.0 -y      # then add NSIS to PATH
+git clone https://github.com/BurnedP/excal.git
+cd excal\app; npm ci
+cd ..\hosts\oxreact; npm ci
+npx oxreact build                           # not `npm run build`: it ends with the Unix `sync`
+.\dist\excal.exe -- C:\path\to\drawing.excalidraw
+```
+
+Output: `hosts\oxreact\dist\excal.exe` (one executable, about 109 MB) and an installer, `dist\installers\excal-0.1.0-x86_64-setup.exe`. The installer registers the `.excalidraw` extension. Pass `--no-installer` to skip it if you don't have NSIS. The first build takes 16 to 20 minutes on a CI runner.
+
+The build is unsigned, so SmartScreen warns on first launch: choose **More info**, then **Run anyway**. Untitled drawings autosave to `%LOCALAPPDATA%\excal\scratch`.
+
+The [Windows workflow](.github/workflows/windows.yml) builds and tests every piece (`gh workflow run windows.yml`). Nobody has run the app on a Windows desktop yet, so dialogs, the file association and GPU rendering on real hardware are still unchecked. [hosts/oxreact/README.md](hosts/oxreact/README.md#windows) explains how saving differs on Windows: a file held open by another program, no directory fsync, and case-insensitive names.
 
 ## How it works
 
