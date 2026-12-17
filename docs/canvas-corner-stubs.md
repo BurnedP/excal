@@ -1,7 +1,7 @@
 # Stubs at rough rectangle corners (Vello stroke spikes)
 
 Status 2026-12-17: fixed on the Oxreact fork, branch
-`fix/canvas-corner-stubs` (`e96e259d` on top of `perf` `bb48eebe`). Not
+`fix/canvas-corner-stubs` (`bbf33b42` on top of `perf` `bb48eebe`). Not
 shipped, not pushed. The runtime pin in `hosts/oxreact/oxreact-fork.json`
 still points at `perf`.
 
@@ -35,25 +35,41 @@ workarounds in `app/src/host/` play no part.
 ## Fix
 
 `vendor/vello_shaders` in the fork (vendored like `vello_encoding`, see
-its `PATCHES.md`). When `|dist_scaled * k|` is below 0.05 at both ends
-of a segment, the stroker uses its low-distance branch. Near the cusp
-that branch is within 2.5 % and needs no offset term. `s` is also
-clamped to [0, 1].
+its `PATCHES.md`). The shader and the CPU twin get the same change. The
+normal branch now checks that its inverse gives back `s = 0` and `s = 1`
+at the segment's ends to within 0.01. A segment that fails the check
+takes the existing low-distance branch, which has no cusp offset. A
+segment that passes keeps upstream's output bit for bit.
+
+A first version (`e96e259d`, replaced) picked the branch from
+`|dist_scaled * k| < 0.05`. It also removed the stubs, but it changed the
+flattening of ordinary curves such as ellipses by a level or two of
+antialiasing. The round-trip check does not.
 
 ## Evidence
 
-- Unit tests `cpu::flatten::tests` in `vendor/vello_shaders`: the two
-  box edges and 3,000 random roughjs-like lines. Before the fix: 562
-  units of overshoot and 69 of 3,000 lines spike. After: both pass.
-- 400,000 random line cubics: 77,404 points with `s` outside [0, 1]
-  before, 0 after, with the same number of lines.
+- Unit tests `cpu::flatten::tests` in `vendor/vello_shaders` cover the
+  CPU twin. The MY PICK edges and 3,000 random roughjs-like lines fail
+  before the fix (562 units of overshoot, 69 lines spike) and pass after.
+  A third test pins four well-conditioned curves (quarter circle, S
+  curve, tight loop, ellipse arc) to the fingerprints of the unpatched
+  output. No unit test reaches the shader without a GPU. The renders
+  below test it.
+- 400,000 random line cubics: 77,404 points with `s` outside
+  [-0.01, 1.01] before, 0 after.
 - Bench build (`dev.excal.app.bench`, headless mutter, RTX 3070) against
   Chrome on the same page, at zoom 1. Stub pixels beside the box: 318
   before, 0 after, 0 in Chrome. Pixels that differ from Chrome on the
-  box: 13,088 before, 6,875 after.
-- Whole map (8 tiles at zoom 1 and one overview): 36,535 pixels change,
-  all of them on rough rectangle edges. Of those, 35,156 differed from
-  Chrome before and 9,399 after. The other 3 tiles show no change.
+  box: 13,088 before, 6,878 after.
+- Curve-heavy synthetic scene (ellipses at roughness 0, 1 and 2, curved
+  arrows and lines, freedraw spirals, roughness-0 rectangles and
+  diamonds; 8 tiles and an overview): 0 scene pixels change. Only the
+  zen-mode label changes, from pointer hover.
+- Whole map (8 tiles and an overview): every changed scene pixel lies on
+  the outline of a rough rectangle whose cubics take the new branch (28
+  of 29), on two arrows (6 px), or inside the MY PICK corner where the
+  old spike ran. Text and the other tiles do not change. Of the changed
+  pixels, 34,954 differed from Chrome before and 9,366 after.
 
 Upstream `linebender/vello` main (`research/vello_shaders`) has the same
 code as of 2026-12-16.
