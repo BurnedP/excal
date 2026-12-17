@@ -54,8 +54,8 @@ Tests: `npm test` here (cargo test of the native crate), and in `app/`
 
 `npm run build` uses the runtime source that `@oxreact/cli` 0.6.1 verifies
 and caches. `npm run build:forked` builds the same app on our fork of
-Oxreact instead: branch `excal` of BurnedP/oxreact at the commit pinned in
-`oxreact-fork.json`. The fork is upstream 0.6.1 plus fixes we need before
+Oxreact instead: branch `perf` of BurnedP/oxreact at the commit pinned in
+`oxreact-fork.json`. Releases ship this build. The fork is upstream 0.6.1 plus fixes we need before
 upstream ships them:
 
 - a scaled full-canvas `clearRect`, and an opaque fill that covers the
@@ -77,8 +77,14 @@ upstream ships them:
 ```sh
 CARGO_BUILD_JOBS=6 nice -n 19 npm run build:forked         # -> dist/excal-forked
 CARGO_BUILD_JOBS=6 nice -n 19 npm run build:forked-bench   # -> dist/excal-bench-forked
+CARGO_BUILD_JOBS=6 nice -n 19 npm run build:forked-release # -> dist/excal + dist/installers
 ./dist/excal-forked -- /abs/path/drawing.excalidraw
 ```
+
+The script runs on Linux, macOS and Windows (`node forked-runtime.mjs
+release` is what `.github/workflows/release.yml` runs on each). It calls
+npm and the Oxreact CLI through Node, with no shell, and ends with `sync`
+except on Windows.
 
 `forked-runtime.mjs` does the work:
 

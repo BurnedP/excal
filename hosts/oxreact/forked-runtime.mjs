@@ -6,7 +6,12 @@
 //
 //   node forked-runtime.mjs app      -> dist/excal-forked (npm run build:forked)
 //   node forked-runtime.mjs bench    -> dist/excal-bench-forked (npm run build:forked-bench)
+//   node forked-runtime.mjs release  -> dist/excal + dist/installers, the layout of `npm run build`
+//                                       (npm run build:forked-release; the release workflow uses it)
 //   node forked-runtime.mjs restore  -> put the stock runtime build back after an interrupted run
+//
+// It runs on Linux, macOS and Windows: no shell, no Unix-only commands. On
+// Linux and macOS it ends with `sync`, as the stock build script does.
 //
 // The fork and the commit come from oxreact-fork.json. The source is a
 // clone at exactly that commit in target/oxreact-fork-src, so local edits in
@@ -37,11 +42,15 @@ const marker = join(live, ".excal-runtime-source");
 
 const builds = {
   app: {
-    prepare: ["npm", ["run", "build:web"]],
+    prepare: ["run", "build:web"],
     oxreact: ["build", "--skip-app-build", "--no-installer", "--out", "dist/excal-forked"],
   },
+  release: {
+    prepare: ["run", "build:web"],
+    oxreact: ["build", "--skip-app-build"],
+  },
   bench: {
-    prepare: ["npm", ["run", "build:bench-web"]],
+    prepare: ["run", "build:bench-web"],
     oxreact: [
       "build", "--config", "oxreact.bench.config.ts", "--skip-app-build", "--dist", "web-bench",
       "--developer-hooks", "--no-installer", "--out", "dist/excal-bench-forked",
@@ -49,11 +58,30 @@ const builds = {
   },
 };
 
+const windows = process.platform === "win32";
+
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, { stdio: "inherit", ...options });
   if (result.status !== 0) {
     throw new Error(`${command} ${args.join(" ")} failed with ${result.status ?? result.signal}`);
   }
+}
+
+/**
+ * npm without a shell. On Windows `npm` is a .cmd script, which Node only
+ * spawns through a shell, so call npm's own JS entry point with this Node:
+ * the one npm runs us with (npm_execpath), else the one next to node.exe.
+ */
+function npm(args, options = {}) {
+  const candidates = [process.env.npm_execpath, join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js")];
+  const cli = candidates.find((path) => path?.endsWith(".js") && existsSync(path));
+  if (cli) run(process.execPath, [cli, ...args], options);
+  else run("npm", args, { shell: windows, ...options });
+}
+
+/** The @oxreact/cli this package pins, run with this Node (no npx, no shell). */
+function oxreact(args, options = {}) {
+  run(process.execPath, [join(host, "node_modules", "@oxreact", "cli", "dist", "cli.js"), ...args], options);
 }
 
 function git(args, options = {}) {
@@ -70,7 +98,9 @@ function forkRepository() {
 function checkoutSource() {
   const repository = forkRepository();
   if (!existsSync(join(source, ".git"))) {
-    run("git", ["clone", "--no-checkout", repository, source]);
+    // No CRLF conversion on Windows (the runtime source must match the
+    // commit byte for byte) and room for vendor/ paths past 260 characters.
+    run("git", ["clone", "--no-checkout", "-c", "core.autocrlf=false", "-c", "core.longpaths=true", repository, source]);
   }
   const known = spawnSync("git", ["-C", source, "cat-file", "-e", `${pin.commit}^{commit}`]);
   if (known.status !== 0) run("git", ["-C", source, "fetch", repository, pin.branch]);
@@ -88,7 +118,7 @@ function installDomCompiler() {
   const digest = createHash("sha256").update(lock).digest("hex");
   const stamp = join(source, "node_modules", ".excal-lock-sha256");
   if (existsSync(stamp) && readFileSync(stamp, "utf8") === digest) return;
-  run("npm", ["ci", "--workspace", "@oxreact/dom", "--include-workspace-root=false", "--no-audit", "--no-fund"], {
+  npm(["ci", "--workspace", "@oxreact/dom", "--include-workspace-root=false", "--no-audit", "--no-fund"], {
     cwd: source,
   });
   writeFileSync(stamp, digest);
@@ -101,7 +131,17 @@ function liveSource() {
 
 function move(from, to) {
   if (existsSync(to)) throw new Error(`${to} already exists; run \`node forked-runtime.mjs restore\` first`);
-  renameSync(from, to);
+  // On Windows a virus scanner can still hold files cargo just wrote, and
+  // the rename fails with EPERM or EBUSY for a moment. Retry for up to 60 s.
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      renameSync(from, to);
+      return;
+    } catch (error) {
+      if (!windows || !["EPERM", "EBUSY", "EACCES"].includes(error.code) || attempt === 30) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+    }
+  }
 }
 
 /** Put the fork's runtime build in target/oxreact-runtime. */
@@ -127,13 +167,13 @@ function build(kind) {
   installDomCompiler();
   // The page skips workarounds for runtime bugs the fork fixes
   // (app/src/host/oxreactClearWorkaround.ts).
-  run(plan.prepare[0], plan.prepare[1], {
+  npm(plan.prepare, {
     cwd: host,
     env: { ...process.env, VITE_EXCAL_OXREACT_FORK: pin.commit },
   });
   swapIn();
   try {
-    run("npx", ["--no-install", "oxreact", ...plan.oxreact], {
+    oxreact(plan.oxreact, {
       cwd: host,
       env: { ...process.env, OXREACT_SOURCE_DIR: source },
     });
@@ -142,6 +182,8 @@ function build(kind) {
     if (existsSync(live) && !existsSync(marker)) writeFileSync(marker, "fork\n");
     swapOut();
   }
+  // Flush the new binary to disk before anyone installs it (Linux, macOS).
+  if (!windows) run("sync", []);
   console.log(`excal: built on Oxreact fork ${pin.branch} @ ${pin.commit.slice(0, 12)}`);
 }
 
@@ -151,6 +193,6 @@ if (kind === "restore") {
 } else if (kind in builds) {
   build(kind);
 } else {
-  console.error("usage: node forked-runtime.mjs [app|bench|restore]");
+  console.error("usage: node forked-runtime.mjs [app|bench|release|restore]");
   process.exit(2);
 }
