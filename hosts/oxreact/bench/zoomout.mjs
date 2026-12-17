@@ -2,6 +2,13 @@
 // split (OXREACT_RENDER_TIMING=1 and a forked runtime that has it).
 //
 //   bench/headless-mutter.sh node bench/zoomout.mjs <binary> <fixture> [--runs N] [--out FILE]
+//     [--profile DIR] [--runtime oxreact|chromium] [--to Z]
+//
+// --profile DIR records a V8 CPU profile of each gesture (Oxreact through
+// its inspector, Chromium through CDP) to DIR/<run>-<gesture>.cpuprofile.
+// --runtime chromium drives system Chrome on a built web dir (pass it as
+// <binary>) for a reference: CPU profile only, no frame timeline.
+// --to Z zooms out to Z instead of "fit".
 //
 // Per session: view at 100 % (the densest window), wait 1.5 s, then zoom
 // out to "fit" (the whole scene, at least Excalidraw's 10 % minimum) with
@@ -14,12 +21,15 @@
 // first wheel event to 1.5 s after the last, and for each gap over 50 ms
 // where the time went: render-thread stages of the ticks inside the gap,
 // canvases replayed and allocated, and the document's paint (vsync of the
-// committed tick to commit) of the frame that ended the gap.
-import { mkdtempSync, writeFileSync } from "node:fs";
+// committed tick to commit) of the frame that ended the gap. Gaps also
+// come as stalls (`maxStallMs`, `stallsOver50`): the gap minus the time no
+// frame was wanted, such as Excalidraw's 300 ms wait after the last zoom
+// step before it redraws its element caches (see `stallMs`).
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { sleep } from "./harness.mjs";
-import { oxreactDriver, POINTER } from "./panzoom-drivers.mjs";
+import { chromiumDriver, oxreactDriver, POINTER } from "./panzoom-drivers.mjs";
 import { PROBE_SOURCE } from "./panzoom-probe.mjs";
 import { quantile } from "./panzoom-stats.mjs";
 
@@ -32,17 +42,26 @@ const [binary, fixture, ...rest] = process.argv.slice(2);
 const opt = (name, fallback) => (rest.includes(name) ? rest[rest.indexOf(name) + 1] : fallback);
 const runs = Number(opt("--runs", 1));
 const out = opt("--out", null);
-if (!binary || !fixture) {
-  console.error("usage: node bench/zoomout.mjs <binary> <fixture> [--runs N] [--out FILE]");
+const profileDir = opt("--profile", null);
+const runtime = opt("--runtime", "oxreact");
+const outTo = rest.includes("--to") ? Number(opt("--to")) : "fit";
+const PROFILE_PORT = 9341;
+if (!binary || !fixture || !["oxreact", "chromium"].includes(runtime)) {
+  console.error("usage: node bench/zoomout.mjs <binary> <fixture> [--runs N] [--out FILE] [--profile DIR] [--runtime oxreact|chromium] [--to Z]");
   process.exit(1);
 }
 
-async function gesture(driver, from, to, counter) {
+async function gesture(driver, from, to, counter, profile) {
   const view = await driver.eval(`__pz.view(${JSON.stringify(from)})`);
   const target = to === "fit" ? Math.max(0.1, view.fitZoom) : to;
   await sleep(1500);
   await driver.idle();
   await driver.move(POINTER.x, POINTER.y);
+  if (profile) {
+    await driver.profiler.send("Profiler.enable");
+    await driver.profiler.send("Profiler.setSamplingInterval", { interval: 100 });
+    await driver.profiler.send("Profiler.start");
+  }
   const step = ((view.zoom - target) * 100) / EVENTS;
   const range = [counter.wheels, counter.wheels + EVENTS];
   const t0 = performance.now();
@@ -57,6 +76,10 @@ async function gesture(driver, from, to, counter) {
   }
   await Promise.all(sent);
   await sleep(TAIL_MS);
+  if (profile) {
+    const { profile: cpu } = await driver.profiler.send("Profiler.stop");
+    writeFileSync(profile, JSON.stringify(cpu));
+  }
   const end = await driver.eval("__pz.state()");
   return { from: view.zoom, to: target, endZoom: end.zoom, range };
 }
@@ -64,6 +87,27 @@ async function gesture(driver, from, to, counter) {
 const sum = (xs) => xs.reduce((a, b) => a + b, 0);
 const ms = (ns) => ns / 1e6;
 const round = (x) => (x === null || x === undefined ? null : +x.toFixed(1));
+
+/**
+ * The part of a gap between presented frames in which a frame was wanted:
+ * the gap minus the stretches with no tick at all, where nothing changed
+ * and the page asked for no frame (Excalidraw waits 300 ms after the last
+ * zoom step before it redraws its element caches). A tick that starts more
+ * than 1.5 vsyncs after the previous one ended marks such a stretch.
+ */
+export function stallMs(gap, ticks) {
+  const inside = ticks
+    .filter((f) => f.vsyncNs > gap.start && f.vsyncNs <= gap.end)
+    .sort((a, b) => a.vsyncNs - b.vsyncNs);
+  let idle = 0;
+  let free = gap.start;
+  for (const tick of inside) {
+    idle += Math.max(0, tick.vsyncNs - free - 1.5 * VSYNC_MS * 1e6);
+    const busy = tick.split ? (tick.split.us.latch + tick.split.us.encode + tick.split.us.present) * 1e3 : 0;
+    free = Math.max(free, tick.latchNs + busy, tick.submitNs ?? 0);
+  }
+  return ms(gap.end - gap.start - idle);
+}
 
 /** Long-frame statistics of one gesture from the runtime's timeline. */
 export function longFrames(timeline, range) {
@@ -81,7 +125,9 @@ export function longFrames(timeline, range) {
     previous = frame.submitNs;
     previousCommit = frame.commitNs ?? previousCommit;
   }
+  for (const g of gaps) g.stall = stallMs(g, ticks);
   const values = gaps.map((g) => g.ms);
+  const stalls = gaps.map((g) => g.stall);
   const long = gaps.filter((g) => g.ms > LONG_MS).sort((a, b) => b.ms - a.ms);
   const detail = long.slice(0, 6).map((g) => {
     const inside = ticks.filter((f) => f.latchNs > g.start && f.latchNs <= g.end && f.split);
@@ -90,6 +136,7 @@ export function longFrames(timeline, range) {
     const committedFor = vsyncOf.get(g.frame.commitSequence) ?? g.frame.vsyncNs;
     return {
       gapMs: round(g.ms),
+      stallMs: round(g.stall),
       ticks: inside.length,
       renderThreadMs: round(us("latch") + us("encode") + us("present")),
       canvasMs: round(us("canvas")),
@@ -112,6 +159,9 @@ export function longFrames(timeline, range) {
   return {
     frames: shown.length,
     maxMs: round(Math.max(...values)),
+    maxStallMs: round(Math.max(...stalls)),
+    p99StallMs: round(quantile(stalls, 0.99)),
+    stallsOver50: stalls.filter((v) => v > LONG_MS).length,
     p99Ms: round(quantile(values, 0.99)),
     p50Ms: round(quantile(values, 0.5)),
     over50: long.length,
@@ -119,30 +169,34 @@ export function longFrames(timeline, range) {
   };
 }
 
-async function session() {
+async function session(run) {
   const work = mkdtempSync(join(tmpdir(), "excal-zoomout-"));
-  const driver = await oxreactDriver({ binary: resolve(binary), fixture: resolve(fixture), work });
+  const driver = runtime === "chromium"
+    ? await chromiumDriver({ webDir: resolve(binary), fixture: resolve(fixture), chrome: "/usr/bin/google-chrome-stable" })
+    : await oxreactDriver({ binary: resolve(binary), fixture: resolve(fixture), work, profilePort: profileDir ? PROFILE_PORT : null });
   const counter = { wheels: 0 };
   const gestures = [];
+  const profileOf = (name) => (profileDir ? join(profileDir, `${run}-${name}.cpuprofile`) : null);
   let closed;
   try {
     const installed = await driver.eval(PROBE_SOURCE);
     if (!installed.installed) throw new Error("probe already installed");
-    gestures.push({ name: "out", ...(await gesture(driver, 1, "fit", counter)) });
-    gestures.push({ name: "in", ...(await gesture(driver, "fit", 1, counter)) });
+    gestures.push({ name: "out", ...(await gesture(driver, 1, outTo, counter, profileOf("out"))) });
+    gestures.push({ name: "in", ...(await gesture(driver, outTo, 1, counter, profileOf("in"))) });
   } finally {
     closed = await driver.close();
   }
-  for (const g of gestures) g.stats = longFrames(closed.timeline, g.range);
+  for (const g of gestures) g.stats = closed.timeline ? longFrames(closed.timeline, g.range) : {};
   return gestures;
 }
 
+if (profileDir) mkdirSync(profileDir, { recursive: true });
 const all = [];
 for (let run = 1; run <= runs; run++) {
-  const gestures = await session();
+  const gestures = await session(run);
   all.push(gestures);
   for (const g of gestures) {
-    console.error(`run ${run} ${g.name} ${g.from.toFixed(3)} -> ${g.endZoom.toFixed(3)}: ${JSON.stringify({ ...g.stats, long: g.stats.long.slice(0, 3) })}`);
+    console.error(`run ${run} ${g.name} ${g.from.toFixed(3)} -> ${g.endZoom.toFixed(3)}: ${JSON.stringify({ ...g.stats, long: g.stats.long?.slice(0, 3) })}`);
   }
 }
 if (out) writeFileSync(out, JSON.stringify({ fixture: fixture.replace(/^.*\//, ""), runs: all }, null, 2) + "\n");
