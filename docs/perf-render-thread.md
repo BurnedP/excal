@@ -461,6 +461,25 @@ did not seal a canvas run on every owner switch would send about 300
 fewer submits per settle. On the render thread, Vello's CPU work for the
 glyph runs of a batch (18 to 27 ms) is the largest piece left.
 
+## Installed (2026-12-17, athens, zoom settle)
+
+`~/.local/bin/excal` is now the production build of branch
+`forked-runtime` pinned at fork `perf` `6ae828c4` (the zoom-settle work,
+"Zoom settle: fix" above; `perf` fast-forwarded from `perf-zoom` and
+pushed to `origin`). Built with `npm run build:forked`, installed with
+`desktop/install.sh` (rename).
+
+- sha256 `a1747897f7ec2e52112d5f3d99e7bd5a4d960356024caf132f8f38dcb00aa136`
+- Checks on the same source: `drive.mjs` 14 of 14 on the bench build
+  (headless), app vitest 164 of 164.
+
+Rollback to the previous build (`perf` `bbf33b42`, sha256
+`b8985303...`). The older binaries below stay valid too:
+
+```sh
+~/Projects/excal/desktop/install.sh --binary ~/.local/share/excal/rollback/excal-perf-bbf33b42
+```
+
 ## Installed (2026-12-17, athens)
 
 `~/.local/bin/excal` is now the production build of branch
