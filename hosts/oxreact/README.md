@@ -50,6 +50,56 @@ vite config) with its output redirected to `hosts/oxreact/web/`.
 Tests: `npm test` here (cargo test of the native crate), and in `app/`
 `npm test`, which includes `src/host/oxreact.test.ts`.
 
+### On our Oxreact fork
+
+`npm run build` uses the runtime source that `@oxreact/cli` 0.6.1 verifies
+and caches. `npm run build:forked` builds the same app on our fork of
+Oxreact instead: branch `excal` of BurnedP/oxreact at the commit pinned in
+`oxreact-fork.json`. The fork is upstream 0.6.1 plus fixes we need before
+upstream ships them:
+
+- a scaled full-canvas `clearRect`, and an opaque fill that covers the
+  whole canvas, reset the canvas scene instead of loading the previous
+  bitmap into Vello's image atlas (the outlines that vanish at display
+  scale 2, docs/zenbook-intel.md);
+- a GPU out-of-memory error no longer panics the process. Canvas textures
+  have a budget: the runtime moves idle canvases to host memory and puts
+  them back on next use (project-oxreact/oxreact#21,
+  docs/upstream/issues/vram-oom.md). `OXREACT_CANVAS_GPU_BUDGET_MB` sets the
+  budget (default 1024 on a discrete GPU, 512 on an integrated one);
+- a resized canvas holds no GPU texture until something draws into it;
+- wgpu sub-allocates from 4 MiB blocks (`OXREACT_GPU_MEMBLOCK_MB`, `auto`
+  for wgpu's 8 to 64 MiB), because a few small live canvases pinned many
+  64 MiB blocks;
+- `OXREACT_PRESENT_MODE=mailbox` presents without the Fifo barrier (see
+  the freeze in "Known limits").
+
+```sh
+CARGO_BUILD_JOBS=6 nice -n 19 npm run build:forked         # -> dist/excal-forked
+CARGO_BUILD_JOBS=6 nice -n 19 npm run build:forked-bench   # -> dist/excal-bench-forked
+./dist/excal-forked -- /abs/path/drawing.excalidraw
+```
+
+`forked-runtime.mjs` does the work:
+
+1. Clones the fork into `target/oxreact-fork-src` and checks out the pinned
+   commit (detached, refusing a dirty tree). It fetches from a sibling
+   checkout `../oxreact-fork` when there is one, else from the URL in
+   `oxreact-fork.json`; `OXREACT_FORK_REPO` overrides both.
+2. Installs the TypeScript compiler the runtime's build script needs for
+   the DOM (`npm ci --workspace @oxreact/dom`, about 55 MB).
+3. Runs `oxreact build` with `OXREACT_SOURCE_DIR` set to the clone. The
+   default build is untouched: `oxreact build` always compiles the runtime in
+   `target/oxreact-runtime`, so the script parks the stock build in
+   `target/oxreact-runtime-stock` for the run and keeps the fork's build in
+   `target/oxreact-runtime-fork` between runs. Neither build starts over
+   when you switch. If a forked build is killed half way, run
+   `node forked-runtime.mjs restore` before the next `npm run build`.
+
+The first forked build compiles the runtime from scratch (about 3 GB more
+in `target/`). To move to a newer fork commit, change `commit` in
+`oxreact-fork.json` and build again.
+
 ## Launching
 
 - The `--` is required: `excal -- file.excalidraw`. Without it the first
@@ -280,6 +330,22 @@ types.
 
 ## Known limits
 
+- A window can freeze in the headless mutter bench on NVIDIA, on the stock
+  0.6.1 runtime and on the fork alike. It stops getting frame callbacks,
+  so it draws nothing new, and input does not wake it. `WAYLAND_DEBUG=client`
+  shows the last commit, made by the driver's Fifo presentation with
+  explicit sync and wp_fifo_v1 barriers, getting no frame callback,
+  presentation feedback or buffer release from the compositor. The rate
+  varies by batch: 1 of 12 stock runs, 3 of 12 fork runs in the same
+  alternating batch; 0 of 20 in one later fork batch (Fifo and Mailbox) and
+  3 of 5 in the next. `__NV_DISABLE_EXPLICIT_SYNC=1` did not stop it (1 of
+  12). It has not been seen in a real GNOME session, where nobody has
+  measured it either. `OXREACT_PRESENT_MODE=mailbox` presents without the
+  barrier; whether it prevents the freeze is not proven.
+- At display scale 2 the fork still runs the GPU out of memory zooming
+  synthetic-663 out, even with less than 400 MiB of canvases counted. It
+  recovers, but canvases whose draw failed stay blank until Excalidraw
+  redraws them (the next zoom change). The stock runtime exits instead.
 - Focus on GNOME Wayland is not verified. Oxreact's `focus()` is winit's
   `focus_window`, which sends no activation token on Wayland, and GNOME may
   answer with an "excal is ready" notice instead of raising the window. In

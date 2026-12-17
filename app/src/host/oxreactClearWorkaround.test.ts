@@ -4,6 +4,7 @@ import {
   type ClearTarget,
   coversBitmap,
   installScaledClearWorkaround,
+  needsScaledClearWorkaround,
   isExcalidrawStaticCanvas,
   isOpaqueColor,
   type RectMethod,
@@ -100,6 +101,14 @@ function fakePrototype(): ClearTarget {
     };
   return { clearRect: record("clear"), fillRect: record("fill") };
 }
+
+describe("needsScaledClearWorkaround", () => {
+  it("is needed on the stock runtime and not on our fork", () => {
+    expect(needsScaledClearWorkaround({})).toBe(true);
+    expect(needsScaledClearWorkaround({ VITE_EXCAL_OXREACT_FORK: "" })).toBe(true);
+    expect(needsScaledClearWorkaround({ VITE_EXCAL_OXREACT_FORK: "06912745da060836ac4d06209daf1a8efed3d4fc" })).toBe(false);
+  });
+});
 
 describe("installScaledClearWorkaround", () => {
   it("turns a scaled whole-canvas clear into an identity clear of the bitmap", () => {
