@@ -22,6 +22,24 @@ use crate::windows::{file_targets, plan_activation};
 
 const WAIT: Duration = Duration::from_secs(3);
 
+/// An absolute path, on this platform, for a test file that does not exist.
+fn abs(name: &str) -> String {
+    if cfg!(windows) {
+        format!(r"C:\excal-test\{name}")
+    } else {
+        format!("/tmp/{name}")
+    }
+}
+
+/// The page URL the host gives the window for `abs(name)`.
+fn url_of(name: &str) -> String {
+    if cfg!(windows) {
+        format!("/?path=C%3A%5Cexcal-test%5C{name}")
+    } else {
+        format!("/?path=/tmp/{name}")
+    }
+}
+
 fn desktop_activation(id: u64, files: &[&str]) -> Activation {
     Activation {
         id,
@@ -241,24 +259,24 @@ fn start_test_dispatcher() -> (Arc<Dispatcher>, Receiver<HostEvent>, OpenGate) {
 fn on_open_routes_desktop_files_and_focuses_existing_window() {
     let (d, events, _gate) = start_test_dispatcher();
 
-    let desktop = desktop_activation(10, &["/tmp/excal-a.excalidraw", "/tmp/excal-b.excalidraw"]);
+    let desktop = desktop_activation(10, &[abs("excal-a.excalidraw").as_str(), abs("excal-b.excalidraw").as_str()]);
     assert!(d.shell_event(&ShellEvent::Activation(desktop)));
 
     let first = events.recv_timeout(WAIT).expect("first desktop window");
     let second = events.recv_timeout(WAIT).expect("second desktop window");
     let first_label = match first {
         HostEvent::Opened { label, url } => {
-            assert_eq!(url, "/?path=/tmp/excal-a.excalidraw");
+            assert_eq!(url, url_of("excal-a.excalidraw"));
             label
         }
         other => panic!("expected Opened, got {other:?}"),
     };
     match second {
-        HostEvent::Opened { url, .. } => assert_eq!(url, "/?path=/tmp/excal-b.excalidraw"),
+        HostEvent::Opened { url, .. } => assert_eq!(url, url_of("excal-b.excalidraw")),
         other => panic!("expected Opened, got {other:?}"),
     }
 
-    let reopen = desktop_activation(11, &["/tmp/excal-a.excalidraw"]);
+    let reopen = desktop_activation(11, &[abs("excal-a.excalidraw").as_str()]);
     assert!(d.shell_event(&ShellEvent::Activation(reopen)));
     assert_eq!(
         events.recv_timeout(WAIT).expect("focus existing window"),
@@ -276,10 +294,10 @@ fn second_launch_through_both_callbacks_opens_once_and_initial_is_skipped() {
 
     // A SecondLaunch with a file target triggers BOTH on_open and on_second_launch
     // in Oxreact with the same activation id: only ONE window may open.
-    let both = second_launch(12, "/tmp", &["/tmp/excal-c.excalidraw"]);
+    let both = second_launch(12, "/tmp", &[abs("excal-c.excalidraw").as_str()]);
     assert!(d.shell_event(&ShellEvent::Activation(both)));
     match events.recv_timeout(WAIT).expect("single window for c") {
-        HostEvent::Opened { url, .. } => assert_eq!(url, "/?path=/tmp/excal-c.excalidraw"),
+        HostEvent::Opened { url, .. } => assert_eq!(url, url_of("excal-c.excalidraw")),
         other => panic!("expected Opened, got {other:?}"),
     }
     assert!(
@@ -313,14 +331,14 @@ fn on_open_dedupes_in_flight_window_creation_for_same_file() {
 
     assert!(d.shell_event(&ShellEvent::Activation(desktop_activation(
         20,
-        &["/tmp/excal-inflight.excalidraw"]
+        &[abs("excal-inflight.excalidraw").as_str()]
     ))));
     let finish_first = gate_rx.recv_timeout(WAIT).expect("first open in flight");
 
     // Second desktop open with a new activation id arrives while the first is still creating.
     assert!(d.shell_event(&ShellEvent::Activation(desktop_activation(
         21,
-        &["/tmp/excal-inflight.excalidraw"]
+        &[abs("excal-inflight.excalidraw").as_str()]
     ))));
     assert!(
         gate_rx.recv_timeout(Duration::from_millis(200)).is_err(),
@@ -329,7 +347,7 @@ fn on_open_dedupes_in_flight_window_creation_for_same_file() {
 
     finish_first();
     match events.recv_timeout(WAIT).expect("window opened once") {
-        HostEvent::Opened { url, .. } => assert_eq!(url, "/?path=/tmp/excal-inflight.excalidraw"),
+        HostEvent::Opened { url, .. } => assert_eq!(url, url_of("excal-inflight.excalidraw")),
         other => panic!("expected Opened, got {other:?}"),
     }
     assert!(events.recv_timeout(Duration::from_millis(200)).is_err());

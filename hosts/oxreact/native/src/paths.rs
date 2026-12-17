@@ -1,7 +1,6 @@
 //! Path helpers: the identity of a document (to find the window that holds
 //! it), window labels, and the page URL a new window opens.
 
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 /// Resolve `input` against `cwd` when relative, then drop `.` and `..`
@@ -37,10 +36,12 @@ pub fn normalize_lexical(path: &Path) -> PathBuf {
 
 /// The key two windows compare to decide whether they hold the same file:
 /// the canonical path when the file exists (symlinks resolved), else the
-/// lexically normalized one.
+/// lexically normalized one. On Windows `dunce` drops the `\\?\` prefix that
+/// `canonicalize` adds, so an existing file's key has the same shape as the
+/// lexical key of a missing one; on Unix it is `fs::canonicalize`.
 pub fn doc_key(path: &Path) -> PathBuf {
     let lexical = normalize_lexical(path);
-    fs::canonicalize(&lexical).unwrap_or(lexical)
+    dunce::canonicalize(&lexical).unwrap_or(lexical)
 }
 
 /// A stable window label for a document. Oxreact refuses a second live
@@ -92,15 +93,55 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn doc_key_resolves_symlinks_so_two_names_of_one_file_match() {
         let dir = tempdir().expect("tempdir");
         let real = dir.path().join("real.excalidraw");
-        fs::write(&real, "{}").expect("write");
+        std::fs::write(&real, "{}").expect("write");
         let link = dir.path().join("link.excalidraw");
         std::os::unix::fs::symlink(&real, &link).expect("symlink");
         assert_eq!(doc_key(&link), doc_key(&real));
         assert_eq!(doc_label(&doc_key(&link)), doc_label(&doc_key(&real)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn doc_key_on_windows_has_no_verbatim_prefix_and_ignores_case() {
+        let dir = tempdir().expect("tempdir");
+        let real = dir.path().join("Plan.excalidraw");
+        std::fs::write(&real, "{}").expect("write");
+        let key = doc_key(&real);
+        assert!(
+            !key.to_string_lossy().starts_with(r"\\?\"),
+            "verbatim prefix leaked into {key:?}"
+        );
+        assert!(key.is_absolute());
+        let other_case = dir.path().join("PLAN.EXCALIDRAW");
+        assert_eq!(doc_key(&other_case), key);
+        assert_eq!(doc_label(&doc_key(&other_case)), doc_label(&key));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn absolute_keeps_the_drive_and_resolves_dot_segments() {
+        assert_eq!(
+            absolute(Path::new(r"..\b\.\c.excalidraw"), Path::new(r"C:\work\a")),
+            PathBuf::from(r"C:\work\b\c.excalidraw")
+        );
+        assert_eq!(
+            absolute(Path::new(r"D:\x\y.excalidraw"), Path::new(r"C:\work")),
+            PathBuf::from(r"D:\x\y.excalidraw")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn window_url_encodes_windows_separators_and_drive_colon() {
+        assert_eq!(
+            window_url(Some(Path::new(r"C:\Users\u\my plan.excalidraw"))),
+            "/?path=C%3A%5CUsers%5Cu%5Cmy%20plan.excalidraw"
+        );
     }
 
     #[test]
