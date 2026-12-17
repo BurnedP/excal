@@ -9,10 +9,13 @@ export default defineConfig({
   distribution: {
     identifier: "dev.excal.app",
     displayName: "excal",
-    version: "0.1.0",
+    // Full SemVer. Installers and the Windows uninstall entry carry it as is;
+    // macOS shows 0.1.0 (CFBundleShortVersionString takes major.minor.patch).
+    version: "0.1.0-alpha.1",
     licenseFile: "../../LICENSE",
     categories: ["Graphics"],
     macOS: {
+      // CFBundleVersion: one to three numeric parts, no prerelease tag.
       buildNumber: "0.1.0",
     },
   },

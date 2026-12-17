@@ -136,7 +136,7 @@ npx oxreact build                           # not `npm run build`: it ends with 
 .\dist\excal.exe -- C:\path\to\drawing.excalidraw
 ```
 
-Output: `hosts\oxreact\dist\excal.exe` (one executable, about 109 MB) and an installer, `dist\installers\excal-0.1.0-x86_64-setup.exe`. The installer registers the `.excalidraw` extension. Pass `--no-installer` to skip it if you don't have NSIS. The first build takes 16 to 20 minutes on a CI runner.
+Output: `hosts\oxreact\dist\excal.exe` (one executable, about 109 MB) and an installer, `dist\installers\excal-0.1.0-alpha.1-x86_64-setup.exe`. The installer registers the `.excalidraw` extension. Pass `--no-installer` to skip it if you don't have NSIS. The first build takes 16 to 20 minutes on a CI runner.
 
 The build is unsigned, so SmartScreen warns on first launch: choose **More info**, then **Run anyway**. Untitled drawings autosave to `%LOCALAPPDATA%\excal\scratch`.
 

@@ -40,7 +40,7 @@ CARGO_BUILD_JOBS=8 npm run build           # web build + runtime + pack, then sy
 ```
 
 Output: `dist/excal` (one ELF, about 106 MiB) and
-`dist/installers/excal-0.1.0-x86_64.AppImage` (about 52 MB). The first build
+`dist/installers/excal-0.1.0-alpha.1-x86_64.AppImage` (about 52 MB). The first build
 compiles the runtime with LTO (4 min 40 s on athens). After a change to
 `native/` it relinks in about 1 min 10 s; a web-only change packs in seconds.
 
@@ -171,7 +171,7 @@ Output:
 
 - `hosts\oxreact\dist\excal.exe`: the app, one self-contained executable
   (108.6 MB).
-- `hosts\oxreact\dist\installers\excal-0.1.0-x86_64-setup.exe`: the NSIS
+- `hosts\oxreact\dist\installers\excal-0.1.0-alpha.1-x86_64-setup.exe`: the NSIS
   installer (49.3 MB). Its metadata declares the `.excalidraw` extension
   ("Excalidraw drawing").
 
