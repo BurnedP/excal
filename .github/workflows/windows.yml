@@ -21,6 +21,8 @@ concurrency:
   group: windows-${{ github.ref }}
   cancel-in-progress: true
 
+# pwsh stops on a failing native command only when told to; each step
+# that runs more than one command sets it.
 defaults:
   run:
     shell: pwsh
@@ -42,6 +44,7 @@ jobs:
 
       - name: Rust toolchain
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           rustup show
           cargo --version
 
@@ -63,6 +66,7 @@ jobs:
       - name: App tests
         working-directory: app
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           npm ci
           npm test
 
@@ -70,6 +74,7 @@ jobs:
       - name: Build excal.exe
         working-directory: hosts/oxreact
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           npm ci
           npx oxreact build
 
