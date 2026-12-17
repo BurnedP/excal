@@ -17,7 +17,7 @@ native/             Rust crate `excal-oxreact-native`, module `excal`
   src/windows.rs    open-or-focus, second launch, startup claim, close handshake
   src/registry.rs   per-window slot: handle, document held, its one Watcher
   src/paths.rs      document key, window label, page URL
-  src/scratch.rs    $XDG_DATA_HOME/excal/scratch paths
+  src/scratch.rs    scratch paths (XDG data dir, Application Support, %LOCALAPPDATA%)
 bench/              test-control harness, live checks, measurements, headless compositor
 evidence/           results of the live checks and measurements on athens
 ```
@@ -66,6 +66,80 @@ Tests: `npm test` here (cargo test of the native crate), and in `app/`
   a row open one window. Same for `open_window` from the page
   (Ctrl+O). The document key is the canonical path, so a relative path or a
   symlink of an open file also focuses.
+
+## Windows
+
+Windows x64 builds and passes its tests in CI
+(`.github/workflows/windows.yml`, manual trigger). No person has run the
+app on Windows yet: drawing, dialogs, the file association, the
+single-instance handoff and GPU rendering on real hardware are not checked.
+
+Prerequisites:
+
+- Visual Studio 2022 Build Tools with the "Desktop development with C++"
+  workload (MSVC and the Windows SDK).
+- Rust through rustup, stable, `x86_64-pc-windows-msvc` (CI used 1.100.1).
+- Node 25 (Oxreact needs 22.18 or newer).
+- Git.
+- NSIS 3.11 with `makensis` on PATH, for the setup .exe. Without it the
+  build fails after the runtime compiles; pass `--no-installer` to skip
+  the installer.
+- The runtime build compiles `clang-sys` and `nasm-rs`. The CI runner has
+  LLVM and its usual tools preinstalled. If a clean machine stops with an
+  error about libclang or nasm, install them: `winget install LLVM.LLVM`
+  and `winget install NASM.NASM`.
+- The runtime build took 16 to 20 minutes on the GitHub-hosted runner.
+  Its disk use on Windows was not measured (about 3 GB on Linux).
+
+Build in PowerShell:
+
+```powershell
+choco install nsis --version=3.11.0 -y   # what CI runs; then add NSIS to PATH
+git clone https://github.com/BurnedP/excal.git
+cd excal\app
+npm ci
+cd ..\hosts\oxreact
+npm ci
+npx oxreact build    # not `npm run build`: it ends with the Unix `sync`
+```
+
+Tests, from the repository root:
+
+```powershell
+cargo test -p excal-core
+cargo test --manifest-path hosts\oxreact\native\Cargo.toml
+cd app; npm test
+```
+
+Output:
+
+- `hosts\oxreact\dist\excal.exe`: the app, one self-contained executable
+  (108.6 MB).
+- `hosts\oxreact\dist\installers\excal-0.1.0-x86_64-setup.exe`: the NSIS
+  installer (49.3 MB). Its metadata declares the `.excalidraw` extension
+  ("Excalidraw drawing").
+
+Launch with a file (the `--` is required, as on Linux):
+
+```powershell
+.\dist\excal.exe -- C:\Users\me\Documents\plan.excalidraw
+```
+
+Untitled drawings autosave to `%LOCALAPPDATA%\excal\scratch`. The build is
+unsigned, so SmartScreen warns on first launch ("More info", then "Run
+anyway").
+
+Saving on Windows differs from Linux and macOS in three ways
+(`crates/excal-core/src/save_windows.rs`):
+
+- If another program holds the file open without delete sharing (some
+  editors, a virus scanner), the save retries for up to 310 ms. Before
+  each retry it checks the disk hash again, so a write that lands in that
+  time is a conflict, not an overwrite. If the program keeps the file
+  open, the save fails with an error and the file is not changed.
+- Windows has no directory fsync. The temp file is flushed before the
+  rename, and the renamed file is flushed again after it.
+- The watcher compares file names without case, as Windows does.
 
 ## How the host works
 
