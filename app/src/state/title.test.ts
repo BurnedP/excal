@@ -100,6 +100,25 @@ describe("windowTitle", () => {
     );
   });
 
+  it("extracts basename from Windows paths", () => {
+    expect(windowTitle("C:\\Users\\ana\\arch.excalidraw", false)).toBe(
+      "arch.excalidraw · excal",
+    );
+    expect(windowTitle("\\\\server\\share\\arch.excalidraw", true)).toBe(
+      "● arch.excalidraw · excal",
+    );
+    expect(suggestSaveFileName("C:\\Users\\ana\\arch.excalidraw")).toBe(
+      "arch.excalidraw",
+    );
+  });
+
+  it("treats Windows scratch paths as untitled", () => {
+    const scratch =
+      "C:\\Users\\ana\\AppData\\Local\\excal\\scratch\\untitled-20261217-090000-42-beef.excalidraw";
+    expect(isScratchPath(scratch)).toBe(true);
+    expect(windowTitle(scratch, false)).toBe("Untitled · excal");
+  });
+
   it("handles bare filenames and edge-case paths", () => {
     expect(windowTitle("demo.excalidraw", false)).toBe("demo.excalidraw · excal");
     expect(windowTitle("/fixtures/demo.excalidraw/", false)).toBe(

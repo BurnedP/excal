@@ -72,6 +72,26 @@ describe("conflictCopyPath", () => {
       "/dir/untitled.conflict-20261213-160509-a1b2.excalidraw",
     );
   });
+
+  it("keeps the conflict copy next to a Windows file", () => {
+    const fixed = new Date(2026, 11, 13, 16, 5, 9);
+    expect(
+      conflictCopyPath("C:\\Users\\ana\\plan.excalidraw", fixed, "a1b2"),
+    ).toBe("C:\\Users\\ana\\plan.conflict-20261213-160509-a1b2.excalidraw");
+    expect(
+      conflictCopyPath("\\\\server\\share\\plan.excalidraw", fixed, "a1b2"),
+    ).toBe("\\\\server\\share\\plan.conflict-20261213-160509-a1b2.excalidraw");
+    expect(conflictCopyPath("D:/work/plan.excalidraw", fixed, "a1b2")).toBe(
+      "D:/work/plan.conflict-20261213-160509-a1b2.excalidraw",
+    );
+  });
+
+  it("treats a backslash in a POSIX file name as part of the name", () => {
+    const fixed = new Date(2026, 11, 13, 16, 5, 9);
+    expect(conflictCopyPath("/dir/a\\b.excalidraw", fixed, "a1b2")).toBe(
+      "/dir/a\\b.conflict-20261213-160509-a1b2.excalidraw",
+    );
+  });
 });
 
 describe("planCloseAction", () => {

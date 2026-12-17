@@ -1,4 +1,5 @@
 import type { DocState } from "./doc";
+import { splitPath } from "./pathParts";
 
 const EXCALIDRAW_EXT = ".excalidraw";
 
@@ -67,10 +68,7 @@ export function conflictCopyPath(
   now: Date = new Date(),
   suffix: string = randomHex4(),
 ): string {
-  const trimmed = path.replace(/\/+$/, "");
-  const slashIndex = trimmed.lastIndexOf("/");
-  const dir = slashIndex === -1 ? "" : trimmed.slice(0, slashIndex + 1);
-  const base = slashIndex === -1 ? trimmed : trimmed.slice(slashIndex + 1);
+  const { dir, base } = splitPath(path);
   const stem = base.endsWith(EXCALIDRAW_EXT)
     ? base.slice(0, -EXCALIDRAW_EXT.length)
     : base;
