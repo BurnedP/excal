@@ -1,0 +1,257 @@
+# Release build: Linux, macOS and Windows on our Oxreact fork.
+#
+# Push a tag `vX.Y.Z[-pre]` on main and this workflow tests and builds every
+# platform with `node forked-runtime.mjs release` (the runtime pinned in
+# hosts/oxreact/oxreact-fork.json), then creates a DRAFT prerelease with the
+# assets and SHA256SUMS.txt. It never publishes: a person checks the draft
+# and publishes it.
+#
+# Dry run, no release, assets as workflow artifacts:
+#   gh workflow run release.yml -f tag=v0.1.0-alpha.1 && gh run watch
+#
+# The tag must match the version in hosts/oxreact/package.json (v + version).
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version tag the assets are named after (dry run: no release is created)"
+        required: true
+        default: v0.1.0-alpha.1
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: build (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04 keeps the binary at glibc 2.35, as upstream Oxreact does.
+          - platform: linux
+            runner: ubuntu-22.04
+          - platform: macos
+            runner: macos-15
+          - platform: windows
+            runner: windows-2025
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: version
+        run: |
+          version=$(node -p "require('./hosts/oxreact/package.json').version")
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::tag $TAG does not match hosts/oxreact/package.json version $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "25"
+          cache: npm
+          cache-dependency-path: |
+            app/package-lock.json
+            hosts/oxreact/package-lock.json
+
+      - name: Linux build dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libclang-dev clang
+
+      # `oxreact build` makes an NSIS setup .exe and asks for NSIS 3.11.
+      - name: NSIS 3.11
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          choco install nsis --version=3.11.0 -y --no-progress
+          $nsis = Join-Path ${env:ProgramFiles(x86)} "NSIS"
+          & (Join-Path $nsis "makensis.exe") /VERSION
+          $nsis | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Rust toolchain
+        run: rustup show && cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+          workspaces: |
+            . -> target
+            hosts/oxreact/native -> target
+
+      - name: excal-core tests
+        run: cargo test -p excal-core
+
+      - name: Oxreact native module tests
+        run: cargo test --manifest-path hosts/oxreact/native/Cargo.toml
+
+      - name: App tests
+        working-directory: app
+        run: |
+          npm ci
+          npm test
+
+      # The fork's clone and its runtime build, kept between runs. Cargo sees
+      # the same paths and mtimes, so a hit only recompiles what changed.
+      - name: Restore the forked runtime build
+        id: runtime-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            hosts/oxreact/target/oxreact-fork-src
+            hosts/oxreact/target/oxreact-runtime-fork
+          key: fork-runtime-${{ runner.os }}-${{ hashFiles('hosts/oxreact/oxreact-fork.json') }}
+          restore-keys: fork-runtime-${{ runner.os }}-
+
+      - name: Build on the Oxreact fork
+        working-directory: hosts/oxreact
+        run: |
+          npm ci
+          node forked-runtime.mjs release
+
+      - name: Save the forked runtime build
+        if: always() && steps.runtime-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            hosts/oxreact/target/oxreact-fork-src
+            hosts/oxreact/target/oxreact-runtime-fork
+          key: fork-runtime-${{ runner.os }}-${{ hashFiles('hosts/oxreact/oxreact-fork.json') }}
+
+      - name: List output
+        working-directory: hosts/oxreact/dist
+        run: ls -laR .
+
+      - name: Package (Linux)
+        if: matrix.platform == 'linux'
+        working-directory: hosts/oxreact/dist
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p ../release
+          base="excal-$VERSION-linux-x86_64"
+          cp installers/*.AppImage "../release/$base.AppImage"
+          mkdir "$base"
+          cp excal "$base/excal"
+          cp ../../../LICENSE "$base/LICENSE"
+          timeout 60 ./excal --third-party-notices > "$base/THIRD_PARTY_NOTICES.txt"
+          test -s "$base/THIRD_PARTY_NOTICES.txt"
+          tar -czf "../release/$base.tar.gz" "$base"
+
+      - name: Package (macOS)
+        if: matrix.platform == 'macos'
+        working-directory: hosts/oxreact/dist
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p ../release
+          base="excal-$VERSION-macos-arm64"
+          app=$(ls -d *.app | head -1)
+          codesign --verify --deep --verbose=2 "$app"
+          codesign -dv "$app" 2>&1 | grep -E "Signature|Identifier|Format"
+          ditto -c -k --keepParent "$app" "../release/$base.zip"
+          cp installers/*.dmg "../release/$base.dmg"
+
+      - name: Package (Windows)
+        if: matrix.platform == 'windows'
+        working-directory: hosts/oxreact/dist
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force ..\release | Out-Null
+          $base = "excal-$env:VERSION-windows-x64"
+          $setup = Get-ChildItem installers\*-setup.exe | Select-Object -First 1
+          Copy-Item $setup.FullName "..\release\$base-setup.exe"
+          New-Item -ItemType Directory $base | Out-Null
+          Copy-Item excal.exe "$base\excal.exe"
+          Copy-Item ..\..\..\LICENSE "$base\LICENSE.txt"
+          $p = Start-Process -FilePath .\excal.exe -ArgumentList '--third-party-notices' `
+            -RedirectStandardOutput "$base\THIRD_PARTY_NOTICES.txt" -NoNewWindow -PassThru
+          $null = $p.Handle  # without it ExitCode stays empty
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "excal.exe --third-party-notices hung" }
+          if ($p.ExitCode -ne 0) { throw "excal.exe --third-party-notices exited $($p.ExitCode)" }
+          Compress-Archive -Path $base -DestinationPath "..\release\$base.zip"
+
+      - name: Assets
+        working-directory: hosts/oxreact/release
+        run: ls -la
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: excal-${{ steps.version.outputs.version }}-${{ matrix.platform }}
+          path: hosts/oxreact/release/*
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: assets
+        run: |
+          expected=7
+          count=$(ls | wc -l)
+          if [ "$count" -ne "$expected" ]; then
+            echo "::error::expected $expected assets, found $count"; ls -la; exit 1
+          fi
+          sha256sum * | tee SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SHA256SUMS
+          path: assets/SHA256SUMS.txt
+          retention-days: 14
+
+      # Tag pushes only. The release stays a draft until a person publishes it.
+      - name: Draft release
+        if: github.event_name == 'push'
+        working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            draft=$(gh release view "$TAG" --json isDraft --jq .isDraft)
+            if [ "$draft" != "true" ]; then
+              echo "::error::release $TAG is already published; not touching it"; exit 1
+            fi
+            gh release upload "$TAG" * --clobber
+          else
+            gh release create "$TAG" * --draft --prerelease --verify-tag \
+              --title "excal $TAG" \
+              --notes "Draft built by release.yml from ${GITHUB_SHA::12}. Notes to follow."
+          fi
