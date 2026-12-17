@@ -20,6 +20,9 @@ Team: Apollo orchestrates and merges. Neon (Gemini 4 Neon High via agy) takes ro
 - [x] I. Review of the whole repo. **Opus**
 - [ ] J. End-to-end check by Apollo: Nautilus double-click, Claude rewrites file, window reloads.
 
+## Bugs
+- [ ] Rounded-rect corner stubs: straight rough strokes poke out past the left corners (seen 12-16 on the avenues map "MY PICK" box). Pre-existing on stock 0.6.1; Chromium clean. Opus agent on it, branch fix/canvas-corner-stubs.
+
 ## Later (UX)
 - [ ] Fork trial build: process stayed alive (epoll wait, idle) after the last window was closed (2026-12-15, scribe map, ~56 min uptime). Exited cleanly on TERM. Find why the last-window close did not quit.
 - [ ] Close on a moved/deleted file saves edits to scratch and closes silently. Tell the user where they went (notification or a "recovered drawings" entry on next launch).
