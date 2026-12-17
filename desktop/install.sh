@@ -269,6 +269,39 @@ check_bin_in_path() {
   esac
 }
 
+BIN_TMP=""
+
+# Remove the temp copy that install_binary made, and only that exact path.
+remove_bin_tmp() {
+  if [[ -n "$BIN_TMP" && "$BIN_TMP" == "$BIN_DIR/.${APP_NAME}.new."* && -f "$BIN_TMP" ]]; then
+    rm -f -- "$BIN_TMP"
+  fi
+  BIN_TMP=""
+}
+
+# Copy the binary to a temp file in BIN_DIR, check it, then rename it onto
+# BIN_TARGET. The rename is atomic, so BIN_TARGET is always either the old
+# binary or the complete new one, also while a process runs from it.
+install_binary() {
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "[dry-run] copy $BINARY_PATH to a temp file in $BIN_DIR, chmod 0755, check sha256, rename onto $BIN_TARGET"
+    return 0
+  fi
+  BIN_TMP="$(mktemp "$BIN_DIR/.${APP_NAME}.new.XXXXXX")"
+  trap remove_bin_tmp EXIT
+  cp -- "$BINARY_PATH" "$BIN_TMP"
+  chmod 0755 "$BIN_TMP"
+  sync -- "$BIN_TMP"
+  local want="" got=""
+  want="$(sha256sum < "$BINARY_PATH")"
+  got="$(sha256sum < "$BIN_TMP")"
+  [[ "$want" == "$got" ]] || die "the copy of $BINARY_PATH in $BIN_DIR does not match the source (sha256)"
+  mv -f -- "$BIN_TMP" "$BIN_TARGET"
+  BIN_TMP=""
+  trap - EXIT
+  log "installed $BIN_TARGET (sha256 ${got%% *})"
+}
+
 do_install() {
   validate_install_sources
 
@@ -295,7 +328,7 @@ do_install() {
       installed_files+=("$BIN_TARGET")
     fi
   else
-    run_cmd install -m 0755 "$BINARY_PATH" "$BIN_TARGET"
+    install_binary
     installed_files+=("$BIN_TARGET")
   fi
 

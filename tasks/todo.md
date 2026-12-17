@@ -20,6 +20,11 @@ Team: Apollo orchestrates and merges. Neon (Gemini 4 Neon High via agy) takes ro
 - [x] I. Review of the whole repo. **Opus**
 - [ ] J. End-to-end check by Apollo: Nautilus double-click, Claude rewrites file, window reloads.
 
+- [ ] Zoom-settle freeze (12-17, Agustin's go): profile page vs render side, then fix by impact (batch canvas rasters, texture pool, eviction, binding overhead). Target < 150 ms on the real file at scale 1. Branch perf-zoom.
+
+## Bugs
+- [x] Rounded-rect corner stubs: straight rough strokes poke out past the left corners (seen 12-16 on the avenues map "MY PICK" box). Pre-existing on stock 0.6.1; Chromium clean. Cause: Vello stroke flattening spikes on nearly straight cubics. Fixed in fork perf bbf33b42, installed 12-17 (docs/perf-render-thread.md). See docs/canvas-corner-stubs.md.
+
 ## Later (UX)
 - [ ] Fork trial build: process stayed alive (epoll wait, idle) after the last window was closed (2026-12-15, scribe map, ~56 min uptime). Exited cleanly on TERM. Find why the last-window close did not quit.
 - [ ] Close on a moved/deleted file saves edits to scratch and closes silently. Tell the user where they went (notification or a "recovered drawings" entry on next launch).
@@ -37,7 +42,8 @@ Order: A0 first, then the B avenues by expected impact, each measured before/aft
 - [x] A0 result (docs/perf-render-thread.md): 10.5 of 12.9 ms is Vello re-allocating its image atlas every frame (empty scenes shrink it to 1x1). New order: B0 keep atlas -> B1 pacing -> C1 -> B3 -> B9 reuse textures -> B7. B2/B4/B5 < 1-2 ms after B0, B6 ~0.
 - [x] B0 keep Vello's atlas: render thread 13-19 -> 2-6 ms, fewer dropped images (fork perf b11651f8). Headless Fifo freezes = nested mutter bug (vkcube freezes too); real-session check on Agustin's list.
 - [x] B1 pacing: latch on commit (fork bb48eebe). Real file scale 1 Fifo 30 -> 60 fps, wheel-to-submit 41 -> 18.6 ms. Headless Fifo freezes = nested compositor bug; real GNOME session: vkcube + 6/6 bench sessions at 59-60 fps, no freeze (e1d0585). Fifo stays default.
-- [ ] B7 long frames on big zoom-outs (0.1-0.8 s)
+- [x] B7 measured (85f9b52): zoom-settle hitch 0.4-1.2 s = Excalidraw regenerating every element bitmap (page 280-590 ms) + render thread replaying 770-1630 canvases at ~0.38 ms fixed Vello cost each. No small fix. Options for Agustin: eviction counting pending frees (~15%), batch small canvas rasters into one Vello call (biggest), texture pool, upstream progressive regeneration.
+- [x] Shipped to athens (de37f51): pin perf bb48eebe, drive 14/14, vitest 164/164, sha256 4c3d3986..., rollback excal-fork-trial-6831c3a + excal-stock-0.6.1. perf pushed to BurnedP/oxreact as backup.
 - [x] C1 selection colour cache (df1b5a3): insurance, not a frame-rate gain with throttling on.
 - [ ] Rank B1..B7 (+ C1, cheap) by measured share; then implement in that order with a before/after number each.
 - [ ] Stop rule: 60 Hz pan/zoom on the large fixture at scale 1, or two avenues in a row under 10% gain.
