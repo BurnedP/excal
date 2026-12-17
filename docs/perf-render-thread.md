@@ -299,6 +299,28 @@ My pick, if one more avenue is worth it: the eviction rule first (cheap,
 That is the only option that attacks the largest single cost on our
 side. A profile of the zoom-in gap should come before any JS-side work.
 
+## Installed (2026-12-17, athens)
+
+`~/.local/bin/excal` is now the production build of branch
+`forked-runtime` `c927134`. The pin is fork `perf` `bbf33b42`: the
+2026-12-15 build plus the Vello stroke-spike fix (stubs at rough
+rectangle corners, docs/canvas-corner-stubs.md). `perf` is pushed to
+`origin` (BurnedP/oxreact) as a backup. Built with
+`npm run build:forked`, installed with the fixed `desktop/install.sh`
+(`851cc49`: temp file in `~/.local/bin`, sha256 check, rename), while
+the running excal kept its old binary.
+
+- sha256 `b8985303f41a8c2446206ade036cd9d7d31f60ded6c50770e738047db0e710bd`
+- Checks on the same source: `drive.mjs` 14 of 14 on the bench build
+  (headless), app vitest 164 of 164.
+
+Rollback to the 2026-12-15 build (`perf` `bb48eebe`, sha256
+`4c3d3986...`). The older binaries below stay valid too:
+
+```sh
+~/Projects/excal/desktop/install.sh --binary ~/.local/share/excal/rollback/excal-perf-bb48eebe
+```
+
 ## Installed (2026-12-15, athens)
 
 `~/.local/bin/excal` is now the production build (`dev.excal.app`) of
