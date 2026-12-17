@@ -54,6 +54,16 @@ jobs:
             . -> target
             hosts/oxreact/native -> target
 
+      # `oxreact build` makes an NSIS setup .exe and asks for NSIS 3.11 on
+      # PATH. Installed before the tests so a missing package fails fast.
+      - name: NSIS 3.11
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          choco install nsis --version=3.11.0 -y --no-progress
+          $nsis = Join-Path ${env:ProgramFiles(x86)} "NSIS"
+          & (Join-Path $nsis "makensis.exe") /VERSION
+          $nsis | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
       # The core is where platform differences can lose data (MoveFileExW
       # over a held file, no directory fsync, ReadDirectoryChangesW). Run it
       # first and fail fast.
