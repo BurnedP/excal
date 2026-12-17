@@ -2,7 +2,7 @@
 
 A native desktop app for `.excalidraw` files. One window per file. The app saves to the file you opened, and the canvas reloads when another program (an AI agent, git, an editor) rewrites that file. The editor is upstream `@excalidraw/excalidraw`, unmodified, so drawing behaves like excalidraw.com.
 
-Status: private, pre-alpha. It will become open source (MIT). Commit nothing that you could not publish.
+Status: open source (MIT), pre-alpha, developed by GIPA (gipapartners.com). The repo is public: commit nothing private.
 
 ## Layout
 
@@ -17,7 +17,7 @@ hosts/tauri/         Runs app/ on Tauri 2 (system WebKitGTK). Fallback; must kee
 bench/               Bake-off scripts and results. fixtures/private/ is gitignored (real client diagrams).
 desktop/             .desktop file, MIME type, install script.
 docs/                Design notes.
-tasks/               todo.md (plan), lessons.md, architecture-log.md.
+tasks/               Local planning notes (gitignored): todo.md, lessons.md, architecture-log.md.
 ```
 
 ## Pinned versions

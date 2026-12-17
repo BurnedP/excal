@@ -10,6 +10,17 @@
 </p>
 
 <p align="center">
+  <a href="https://gipapartners.com/?utm_source=github&utm_medium=readme&utm_campaign=excal">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/gipa-logo-dark.svg">
+      <img src="docs/assets/gipa-logo-light.svg" height="28" alt="GIPA">
+    </picture>
+  </a>
+  <br>
+  <sub>Built and maintained by <a href="https://gipapartners.com/?utm_source=github&utm_medium=readme&utm_campaign=excal">GIPA</a></sub>
+</p>
+
+<p align="center">
   <img alt="Status: pre-alpha" src="https://img.shields.io/badge/status-pre--alpha-orange">
   <img alt="Linux" src="https://img.shields.io/badge/Linux-daily%20use-2ea44f">
   <img alt="macOS" src="https://img.shields.io/badge/macOS-CI%20built-blue">
@@ -181,6 +192,12 @@ cd hosts/oxreact && npm test                # native module
 | [zenbook-intel.md](docs/zenbook-intel.md), [zenbook-tauri.md](docs/zenbook-tauri.md) | Intel Iris Xe at scale 2, Oxreact and Tauri |
 | [diagrams/](docs/diagrams/) | The optimization map, as an `.excalidraw` file |
 
+## Who builds this
+
+excal is built and maintained by [GIPA](https://gipapartners.com/?utm_source=github&utm_medium=readme&utm_campaign=excal). We design, build and run software for companies, and we help teams put Claude to work in their day-to-day.
+
+excal is also how we work. A team of AI agents wrote most of it: Claude orchestrated, routine pieces went to one model and risky ones to another, and every result was reviewed and measured before it merged. The data-safety review, the render-thread split and the two Vello fixes in [docs/](docs/) all came out of that loop. If you want software built this way, or your own team working this way, [talk to us](https://gipapartners.com/?utm_source=github&utm_medium=readme&utm_campaign=excal).
+
 ## License
 
-[MIT](LICENSE). Excalidraw is MIT, © Excalidraw. Oxreact and Vello keep their own licenses.
+[MIT](LICENSE), © 2026 GIPA Partners. Excalidraw is MIT, © Excalidraw. Oxreact and Vello keep their own licenses.

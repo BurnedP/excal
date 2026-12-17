@@ -55,7 +55,7 @@ node bench/drive.mjs /tmp/excal-spike-hooks /tmp/scene.excalidraw /tmp/evidence
 cp /tmp/synthetic.excalidraw /tmp/draw.excalidraw
 node bench/draw.mjs /tmp/excal-spike-hooks /tmp/draw.excalidraw /tmp/evidence
 bench/system-probes.sh ./dist/excal-spike /tmp/synthetic.excalidraw /tmp/evidence
-F=/home/agustin/Projects/excal/bench/fixtures/synthetic-663.excalidraw
+F=$PWD/bench/fixtures/synthetic-663.excalidraw
 node bench/measure.mjs startup ./dist/excal-spike $F 3
 node bench/measure.mjs multi   ./dist/excal-spike $F 3
 ```

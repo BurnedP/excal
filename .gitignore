@@ -8,3 +8,4 @@ bench/results/*.raw
 bench/fixtures/private/
 .claude/
 release/
+tasks/
