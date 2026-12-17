@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img alt="Status: pre-alpha" src="https://img.shields.io/badge/status-pre--alpha-orange">
+  <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-orange">
   <img alt="Linux" src="https://img.shields.io/badge/Linux-daily%20use-2ea44f">
   <img alt="macOS" src="https://img.shields.io/badge/macOS-CI%20built-blue">
   <img alt="Windows" src="https://img.shields.io/badge/Windows-CI%20built-blue">

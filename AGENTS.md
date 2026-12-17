@@ -2,7 +2,7 @@
 
 A native desktop app for `.excalidraw` files. One window per file. The app saves to the file you opened, and the canvas reloads when another program (an AI agent, git, an editor) rewrites that file. The editor is upstream `@excalidraw/excalidraw`, unmodified, so drawing behaves like excalidraw.com.
 
-Status: open source (MIT), pre-alpha, developed by GIPA (gipapartners.com). The repo is public: commit nothing private.
+Status: open source (MIT), alpha, developed by GIPA (gipapartners.com). The repo is public: commit nothing private.
 
 ## Layout
 
