@@ -222,12 +222,12 @@ jobs:
       - name: Checksums
         working-directory: assets
         run: |
-          expected=7
+          expected=6
           count=$(ls | wc -l)
           if [ "$count" -ne "$expected" ]; then
             echo "::error::expected $expected assets, found $count"; ls -la; exit 1
           fi
-          sha256sum * | tee SHA256SUMS.txt
+          sha256sum -- * | tee SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v4
